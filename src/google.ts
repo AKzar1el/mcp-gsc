@@ -311,7 +311,12 @@ export async function querySearchAnalytics(
     throw new Error(`Search analytics query failed: ${resp.status} ${text}`);
   }
   const data = (await resp.json()) as { rows?: SearchAnalyticsRow[] };
-  return data.rows ?? [];
+  const rows = data.rows ?? [];
+  // Google's ungrouped totals may omit keys. Preserve the existing typed MCP
+  // contract without fabricating any dimensions or masking grouped-row errors.
+  return body.dimensions.length === 0
+    ? rows.map(row => row.keys === undefined ? { ...row, keys: [] } : row)
+    : rows;
 }
 
 export async function addSite(

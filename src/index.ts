@@ -384,7 +384,7 @@ export class GscMcpAgent extends McpAgent<Env, unknown, AgentProps> {
         title: 'Get server capabilities and auth status',
         description:
           "List every tool this server exposes and report whether the user's Google Search Console connection is currently authenticated. Call this first if you're unsure what tools are available or whether the user is connected. Returns the tool catalog plus an auth status of `connected` or `not_connected`. Takes no arguments.",
-        inputSchema: {},
+        // No input schema: MCP clients may omit the arguments object entirely.
         outputSchema: CAPABILITIES_OUTPUT_SCHEMA,
         annotations: READ_ONLY_ANNOTATIONS,
       },
@@ -421,7 +421,7 @@ export class GscMcpAgent extends McpAgent<Env, unknown, AgentProps> {
         title: 'List Search Console properties',
         description:
           "List the Google Search Console properties (sites) the connected Google account has access to. Returns an array of { siteUrl, permissionLevel }. Call this when the user asks 'what sites do I have?' or 'what properties are connected?', or when the user asks about SEO for a site and hasn't specified which property. Also useful as a discovery step before calling other tools that require a site_url argument.",
-        inputSchema: {},
+        // This discovery tool has no input fields.
         outputSchema: SITES_OUTPUT_SCHEMA,
         annotations: READ_ONLY_ANNOTATIONS,
       },

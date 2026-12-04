@@ -10,6 +10,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { z } from 'zod';
 import { encryptToken, decryptToken } from '../src/crypto';
 import {
   buildAuthUrl,
@@ -261,6 +266,59 @@ test('querySearchAnalytics: missing rows field returns [] (no data, not an error
       }),
   );
   assert.deepEqual(result, []);
+});
+
+test('querySearchAnalytics: normalize omitted dimension keys only for aggregate rows', async () => {
+  const metrics = { clicks: 3, impressions: 120, ctr: 0.025, position: 7.5 };
+  const query = { startDate: '2026-05-01', endDate: '2026-05-31', dimensions: [], rowLimit: 100 };
+  const { result } = await withMockFetch(
+    () => json(200, { rows: [metrics] }),
+    () => querySearchAnalytics('at', 'sc-domain:example.com', query),
+  );
+  assert.deepEqual(result, [{ ...metrics, keys: [] }]);
+  const schema = z.object({ keys: z.array(z.string()), clicks: z.number(), impressions: z.number(), ctr: z.number(), position: z.number() });
+  assert.equal(schema.safeParse(result[0]).success, true);
+  const grouped = await withMockFetch(
+    () => json(200, { rows: [{ ...metrics, keys: ['a query'] }] }),
+    () => querySearchAnalytics('at', 'sc-domain:example.com', { ...query, dimensions: ['query'] }),
+  );
+  assert.deepEqual(grouped.result, [{ ...metrics, keys: ['a query'] }]);
+  const missingGroupedKeys = await withMockFetch(
+    () => json(200, { rows: [metrics] }),
+    () => querySearchAnalytics('at', 'sc-domain:example.com', { ...query, dimensions: ['query'] }),
+  );
+  assert.equal(schema.safeParse(missingGroupedKeys.result[0]).success, false);
+});
+
+test('no-argument discovery tools accept both omitted and explicit empty arguments', async () => {
+  const source = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const server = new McpServer({ name: 'validation-test', version: '0.0.0' });
+  const names = ['get_capabilities', 'list_sites'];
+  for (const name of names) {
+    const config = source.split("this.server.registerTool(").find(part => part.trimStart().startsWith("'" + name + "'"));
+    assert.ok(config, name);
+    // Mirror the production registration's presence or absence of the empty schema.
+    const options = /inputSchema:\s*\{\}/.test(config) ? { inputSchema: {} } : {};
+    server.registerTool(name, { ...options, outputSchema: { ok: z.boolean() } }, async () => ({
+      content: [{ type: 'text', text: '{"ok":true}' }], structuredContent: { ok: true },
+    }));
+  }
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'validation-client', version: '0.0.0' });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    for (const name of names) {
+      for (const args of [{ name }, { name, arguments: {} }]) {
+        const result = await client.callTool(args);
+        assert.equal(result.isError, undefined, name);
+        assert.deepEqual(result.structuredContent, { ok: true }, name);
+      }
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });
 
 // ---------------------------------------------------------------------------
