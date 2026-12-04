@@ -62,6 +62,40 @@ function createPendingStateBinding() {
 }
 
 describe('Worker orchestration', () => {
+  it('accepts omitted and explicit empty arguments for server.capabilities without a provider request', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const [index, params] of [
+        { name: 'server.capabilities' },
+        { name: 'server.capabilities', arguments: {} },
+      ].entries()) {
+        const reply = await mcpApiHandler.fetch(
+          new Request('https://worker.example/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+              'MCP-Protocol-Version': '2025-06-18',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params }),
+          }),
+          workerEnv,
+          { props: { google_id: 'capabilities-no-args-user', email: 'capabilities@example.test' } } as unknown as ExecutionContext,
+        );
+        expect(reply.status).toBe(200);
+        const rpc = await readMcpJsonRpc(reply);
+        expect(rpc.error).toBeUndefined();
+        const result = rpc.result as { isError?: boolean; structuredContent?: Record<string, unknown> };
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent?.provider_auth_live_verified).toBe(false);
+        expect(result.structuredContent?.auth_status).toBe('not_connected');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides topic and market scoped Search-visible page discovery without inspecting or mutating URLs', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const prompts = (server as unknown as {
