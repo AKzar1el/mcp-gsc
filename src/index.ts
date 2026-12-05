@@ -20,6 +20,7 @@ import {
   getSite,
   querySearchAnalytics,
   querySearchAnalyticsPaginated,
+  assertComparableSearchAnalyticsAggregation,
   addSite,
   deleteSite,
   submitSitemap,
@@ -464,7 +465,8 @@ const SEARCH_ANALYTICS_OUTPUT_SCHEMA = {
     'True because search_type webMultimodal now selects the dedicated API surface, separate from ordinary web Search. Availability of rows is property-dependent.',
   ),
   multimodal_note: z.string(),
-  next_start_row: z.number().int().nonnegative().optional(),
+  next_start_row: SEARCH_ANALYTICS_START_ROW_SCHEMA.optional(),
+  offset_exhausted: z.literal(true).optional().describe('No representable provider continuation remains; results may still be partial.'),
   has_more: z.boolean(),
   truncated: z.boolean(),
   byte_limit_reached: z.boolean(),
@@ -523,6 +525,9 @@ const SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA = z.object({
   rows_fetched: z.number().int().nonnegative(),
   pages_fetched: z.number().int().positive(),
   local_limit_reached: z.boolean(),
+  response_aggregation_type: z.enum(['byPage', 'byProperty', 'byNewsShowcasePanel']).optional().describe(
+    'Concrete aggregation observed on a nonempty provider page, when available. Not proof that every page reported its aggregation.',
+  ),
   provider_exhaustiveness_guaranteed: z.literal(false).describe(
     'False because Google does not guarantee that Search Analytics exposes every data row.',
   ),
@@ -538,6 +543,7 @@ const RESULT_PAGE_OUTPUT_SCHEMA = z.object({
   truncated: z.boolean(),
   byte_limit_reached: z.boolean(),
   next_start_row: z.number().int().nonnegative().optional(),
+  offset_exhausted: z.literal(true).optional().describe('No representable provider continuation remains; results may still be partial.'),
 });
 
 const SITES_OUTPUT_SCHEMA = {
@@ -825,6 +831,9 @@ const INDEXED_PAGES_OUTPUT_SCHEMA = {
   countries: z.array(z.string()).optional().describe('Selected uppercase searcher countries ORed at Google; one combined segment, not separate country reports.'),
   devices: z.array(z.enum(['desktop', 'mobile', 'tablet'])).optional().describe('Selected searcher devices ORed at Google; not separate device reports.'),
   note: z.string(),
+  response_aggregation_type: z.enum(['byPage', 'byProperty', 'byNewsShowcasePanel']).optional().describe(
+    'Concrete aggregation observed on this nonempty provider response, when available. Not proof of exhaustive coverage.',
+  ),
   result_page: RESULT_PAGE_OUTPUT_SCHEMA,
 };
 
@@ -1039,10 +1048,14 @@ const MULTIMODAL_REPORT_API_NOTE =
   "Google added the webMultimodal Search Analytics API type on 2026-11-16. Pass search_type='webMultimodal' to isolate performance from Google Lens, Circle to Search, and image uploads in Google Search. Text query grouping/filtering is unavailable for image-led searches; use page, country, device, or date. Ordinary web and webMultimodal are separate reporting scopes; an empty response is not proof of zero visual-search traffic. Do not pass search_type='multimodal' or guess a searchAppearance identifier.";
 
 function paginationMetadata(result: PaginatedSearchAnalyticsResult) {
+  const mode = result.responseAggregationType;
   return {
     rows_fetched: result.rows.length,
     pages_fetched: result.pagesFetched,
     local_limit_reached: result.localLimitReached,
+    ...(mode === 'byPage' || mode === 'byProperty' || mode === 'byNewsShowcasePanel'
+      ? { response_aggregation_type: mode }
+      : {}),
     provider_exhaustiveness_guaranteed: false as const,
     provider_note: SEARCH_ANALYTICS_PROVIDER_NOTE,
   };
@@ -2350,7 +2363,7 @@ class GscMcpRuntime {
                 JSON.stringify({ site_url, page_url, start_date_a: offset(-6), end_date_a: selectedEnd, start_date_b: offset(-13), end_date_b: offset(-7), search_type, query_contains: query_contains ?? null, query: query ?? null, country: country?.toUpperCase() ?? null, device: device?.toUpperCase() ?? null, countries: countries?.map((value) => value.toUpperCase()) ?? null, devices: devices?.map((value) => value.toUpperCase()) ?? null }),
                 '1. Verify that sites.get grants access to exactly site_url. Stored credentials alone are not authorization. Do not change the property, page_url or search type.',
                 `2. If read quota permits, call analytics.query once per adjacent finalized seven-day Pacific window in the JSON: dimensions=[], row_limit=1, start_row=0, aggregation_type="auto", data_state="final", identical search_type. In BOTH requests set one AND dimension_filter_groups with dimension="page", operator="equals", expression=page_url; the page equals filter is case-sensitive, never page contains. ${query !== undefined ? 'Add dimension="query", operator="equals", expression=query (case-sensitive); never replace exact query equality with a substring or postfilter returned rows.' : query_contains !== undefined ? 'Add query contains query_contains.' : 'Omit query filtering.'} Add optional uppercase country/device equals filters. For countries/devices use Google-side filterLists with uppercase expressions (OR within each list, AND across dimensions); never mix singular and list filters on the same dimension. Each call and retry consumes the normal Search Analytics request budget.`,
-                '3. Report clicks, impressions and CTR only from aggregate rows actually returned. Missing aggregate rows are unknown, not measured zero, and do not establish a traffic drop. If either period is missing, withhold percentage differences and index-visibility correlations. If both have rows, label measured zeros separately and compare like-for-like dates and exact filters, not inferred traffic from query/page samples.',
+                '3. Report clicks, impressions and CTR only from aggregate rows actually returned. Missing aggregate rows are unknown, not measured zero, and do not establish a traffic drop. Compare only when both periods have rows and response_aggregation_type="byPage" in both responses. Google does not permit property aggregation with a page filter; missing, auto, byProperty or any other aggregation type does not establish comparable exact-page measurements. Otherwise, report the observations separately, label the aggregation uncertainty, and withhold absolute and percentage differences and index-visibility correlations. When comparable, label measured zeros separately and compare like-for-like dates and exact filters, not inferred traffic from query/page samples.',
                 '4. Only if separately useful and authorized, call urls.inspect once for the same site_url and exact page_url and let the server enforce its URL Inspection safety budget (20 inspections/user/day). This uses at least one URL Inspection initial budget unit; retries may consume additional units. server.capabilities has no remaining URL Inspection budget counter, so never presume enough units are available. If quota or permission is denied, stop instead of retrying to evade the guard. It reports Google\'s indexed version, not a live URL test. Inspect indexed/not_indexed/unknown, coverageState, verdict, lastCrawlTime and Google-selected versus declared canonical only when present. A missing field is unknown. Quota denial or unavailable inspection must not erase the observed Analytics result.',
                 '5. URL Inspection is URL-level indexed-state evidence; it cannot inherit Search Analytics query equals or query contains, search_type, country or device scope. Differences in the time of Google\'s indexed snapshot and historical Search Analytics windows cannot establish causation, deindexing dates, ranking penalties, or why impressions changed. A Google-selected canonical may explain grouping uncertainty, not prove the cause. Do not represent this as a current live-page test.',
                 ...(recommendationSurface ? ['For Discover or Google News, average position is unavailable; never infer rank or report zero as a position. URL Inspection is not proof of eligibility for this surface, and a missing Analytics row does not prove ineligibility. Google News is distinct from the Search News tab.'] : search_type === 'webMultimodal' ? ['For image-initiated Google Lens/Circle to Search and image-upload traffic, URL Inspection is not proof of eligibility for this surface. Do not add this traffic to Web or Image-tab totals as though disjoint.'] : []),
@@ -3160,6 +3173,9 @@ class GscMcpRuntime {
         if (bounded.resultPage.next_start_row !== undefined) {
           payload.next_start_row = bounded.resultPage.next_start_row;
         }
+        if (bounded.resultPage.offset_exhausted) {
+          payload.offset_exhausted = true;
+        }
         // Compact JSON on purpose: analytics responses are the largest this
         // server produces, and pretty-printing them costs ~3x the tokens.
         return toolResponse(JSON.stringify(payload), payload);
@@ -3277,12 +3293,12 @@ class GscMcpRuntime {
           countries: countries?.map((value) => value.toUpperCase()) ?? null,
           devices: devices ?? null,
           scope_note: countries || devices
-            ? 'Queries reflect one combined Google-side searcher segment (OR within country/device lists, AND across dimensions and exact page/topic filters), not separately measured country/device traffic. Searcher country is not page language; pagination and omitted rows mean this is not exhaustive and missing rows are not zero impressions.'
+            ? 'Queries reflect one combined Google-side searcher segment (OR within country/device lists, AND across dimensions and exact page/topic filters), not separately measured country/device traffic. Searcher country is not page language; pagination and omitted rows mean this is not exhaustive and missing rows are not zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.'
             : country || device
-            ? `Queries are filtered to the requested ${country ? 'searcher country' : ''}${country && device ? ' and ' : ''}${device ? 'device' : ''} and optional query topic at Google before pagination; these are not all queries for this page${device ? ' or all-device results' : ''}, and missing rows do not mean zero impressions.${country ? ' Searcher country is not page language.' : ''}`
+            ? `Queries are filtered to the requested ${country ? 'searcher country' : ''}${country && device ? ' and ' : ''}${device ? 'device' : ''} and optional query topic at Google before pagination; these are not all queries for this page${device ? ' or all-device results' : ''}, and missing rows do not mean zero impressions.${country ? ' Searcher country is not page language.' : ''} Missing average position is null, not zero; observed clicks and impressions are retained.`
             : query_contains
-              ? 'Queries are filtered to the requested case-insensitive topic substring at Google before pagination; these are not all queries for this page, and missing rows do not mean zero impressions.'
-            : 'Observed page/query rows may be incomplete because Search Console can omit or truncate data; missing rows do not mean zero impressions.',
+              ? 'Queries are filtered to the requested case-insensitive topic substring at Google before pagination; these are not all queries for this page, and missing rows do not mean zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.'
+            : 'Observed page/query rows may be incomplete because Search Console can omit or truncate data; missing rows do not mean zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.',
           queries: bounded.items,
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,
@@ -3883,6 +3899,7 @@ class GscMcpRuntime {
           ...scopedDimensionFilters,
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
+        assertComparableSearchAnalyticsAggregation(recentSource, previousSource);
         const pageFilter = page_contains?.toLowerCase();
         const decayResults = processContentDecay(
           recentSource.rows,
@@ -4239,6 +4256,7 @@ class GscMcpRuntime {
           pages.sourceRowOffsets,
         );
 
+        const mode = response.responseAggregationType;
         const payload = {
           site_url,
           start_date: startDate,
@@ -4253,6 +4271,9 @@ class GscMcpRuntime {
           ...(device ? { device } : {}),
           ...(selectedCountries ? { countries: selectedCountries } : {}),
           ...(devices ? { devices } : {}),
+          ...(response.rows.length > 0 && (mode === 'byPage' || mode === 'byProperty' || mode === 'byNewsShowcasePanel')
+            ? { response_aggregation_type: mode }
+            : {}),
           result_page: bounded.resultPage,
           note: SEARCH_VISIBLE_PAGES_NOTE
             + (page_contains ? ` Results are scoped to URLs containing ${JSON.stringify(page_contains)}.` : '')
@@ -4411,6 +4432,7 @@ class GscMcpRuntime {
             : {}),
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
+        assertComparableSearchAnalyticsAggregation(sourceA, sourceB);
         const allComparisons = processPerformanceComparison(sourceA.rows, sourceB.rows);
         const dailyBasis = sort_by === 'absolute_daily_click_change'
           || sort_by === 'absolute_daily_impression_change';

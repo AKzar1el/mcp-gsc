@@ -62,6 +62,40 @@ function createPendingStateBinding() {
 }
 
 describe('Worker orchestration', () => {
+  it('accepts omitted and explicit empty arguments for server.capabilities without a provider request', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const [index, params] of [
+        { name: 'server.capabilities' },
+        { name: 'server.capabilities', arguments: {} },
+      ].entries()) {
+        const reply = await mcpApiHandler.fetch(
+          new Request('https://worker.example/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+              'MCP-Protocol-Version': '2025-06-18',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params }),
+          }),
+          workerEnv,
+          { props: { google_id: 'capabilities-no-args-user', email: 'capabilities@example.test' } } as unknown as ExecutionContext,
+        );
+        expect(reply.status).toBe(200);
+        const rpc = await readMcpJsonRpc(reply);
+        expect(rpc.error).toBeUndefined();
+        const result = rpc.result as { isError?: boolean; structuredContent?: Record<string, unknown> };
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent?.provider_auth_live_verified).toBe(false);
+        expect(result.structuredContent?.auth_status).toBe('not_connected');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides topic and market scoped Search-visible page discovery without inspecting or mutating URLs', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const prompts = (server as unknown as {
@@ -1674,6 +1708,9 @@ describe('Worker orchestration', () => {
         'cannot establish causation', 'Never call indexing.request',
         'no remaining URL Inspection budget counter',
         'Do not invent a remaining budget or exact retry-unit total',
+        'response_aggregation_type="byPage" in both responses',
+        'missing, auto, byProperty or any other aggregation type',
+        'withhold absolute and percentage differences',
       ]) expect(text).toContain(required);
       expect(text).not.toContain('page contains page_url');
       const exact = await prompt.argsSchema.safeParseAsync({
@@ -1692,6 +1729,8 @@ describe('Worker orchestration', () => {
         'never replace exact query equality with a substring',
         'URL Inspection is URL-level', 'cannot inherit Search Analytics query',
         'not measured zero', 'normal Search Analytics', 'not a live URL test',
+        'response_aggregation_type="byPage" in both responses',
+        'withhold absolute and percentage differences',
       ]) expect(exactText).toContain(required);
       await expect(prompt.handler({ ...exact.data!, query_contains: 'SEO' }))
         .rejects.toThrow('query or query_contains');
@@ -1732,6 +1771,8 @@ describe('Worker orchestration', () => {
         'Omit query filtering', 'not measured zero', 'urls.inspect once',
         '20 inspections/user/day', 'not proof of eligibility', 'cannot establish causation',
         'Never call indexing.request',
+        'response_aggregation_type="byPage" in both responses',
+        'withhold absolute and percentage differences',
       ]) expect(guidance).toContain(required);
       expect(guidance).not.toContain('Add query contains');
       if (search_type !== 'webMultimodal') expect(guidance).toContain('average position is unavailable');
@@ -5018,6 +5059,7 @@ describe('Worker orchestration', () => {
         end_date: '2026-08-31',
         search_type: 'web',
         queries: [{ query: 'seo audit', clicks: 7, impressions: 90, position: null }],
+        scope_note: expect.stringContaining('Missing average position is null, not zero; observed clicks and impressions are retained.'),
         data_state: 'all',
         preliminary_data_possible: true,
       });
@@ -5130,11 +5172,183 @@ describe('Worker orchestration', () => {
         expect(result.structuredContent).toMatchObject({ countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] });
         expect(String(result.structuredContent.scope_note)).toContain('combined');
       }
+      expect(String(pageResult.structuredContent.scope_note)).toContain('Missing average position is null, not zero; observed clicks and impressions are retained.');
       const conflicting = await tools['insights.query_pages'].handler({
         ...input, query: 'seo tools', country: 'deu',
       }) as { isError?: boolean };
       expect(conflicting.isError).toBe(true);
       expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('exposes observed concrete aggregation in paginated drilldown RPC results', async () => {
+    const scenarios = [
+      { mode: 'byPage', empty: false, expected: 'byPage' },
+      { mode: 'byProperty', empty: false, expected: 'byProperty' },
+      { mode: 'byNewsShowcasePanel', empty: false, expected: 'byNewsShowcasePanel' },
+      { mode: 'auto', empty: false, expected: undefined },
+      { mode: undefined, empty: false, expected: undefined },
+      { mode: 'byPage', empty: true, expected: undefined },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const [index, scenario] of scenarios.entries()) {
+        const user = `pagination-evidence-${index}`;
+        await saveUser(workerEnv, user, 'pagination@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          return response({
+            rows: scenario.empty ? [] : [{ keys: ['seo'], clicks: 4, impressions: 80, ctr: 0.05, position: 8 }],
+            responseAggregationType: scenario.mode,
+          });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: index + 1, method: 'tools/call',
+            params: {
+              name: 'insights.page_queries',
+              arguments: {
+                site_url: 'sc-domain:example.com', page_url: 'https://example.com/guide/',
+                start_date: '2026-08-01', end_date: '2026-08-31',
+              },
+            },
+          }),
+        }), workerEnv, {
+          props: { google_id: user, email: 'pagination@example.test' },
+        } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { pagination: Record<string, unknown> } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const pagination = envelope.result.structuredContent.pagination;
+        expect(pagination.rows_fetched).toBe(scenario.empty ? 0 : 1);
+        if (scenario.expected === undefined) {
+          expect(pagination).not.toHaveProperty('response_aggregation_type');
+        } else {
+          expect(pagination.response_aggregation_type).toBe(scenario.expected);
+        }
+        expect(requests).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('exposes direct page listing aggregation evidence without extra provider reads', async () => {
+    const scenarios = [
+      { mode: 'byPage', empty: false, expected: 'byPage' },
+      { mode: 'byProperty', empty: false, expected: 'byProperty' },
+      { mode: 'byNewsShowcasePanel', empty: false, expected: 'byNewsShowcasePanel' },
+      { mode: 'auto', empty: false, expected: undefined },
+      { mode: undefined, empty: false, expected: undefined },
+      { mode: 'byPage', empty: true, expected: undefined },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const [index, scenario] of scenarios.entries()) {
+        const user = `page-list-evidence-${index}`;
+        await saveUser(workerEnv, user, 'page-list@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          expect(JSON.parse(String(init?.body))).toMatchObject({ dimensions: ['page'], startRow: 7, rowLimit: 1 });
+          return response({
+            rows: scenario.empty ? [] : [{ keys: ['https://example.com/guide/'], clicks: 4, impressions: 80, ctr: 0.05 }],
+            responseAggregationType: scenario.mode,
+          });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: {
+            name: 'indexing.list_pages', arguments: {
+              site_url: 'sc-domain:example.com', start_date: '2026-08-01', end_date: '2026-08-31',
+              row_limit: 1, start_row: 7,
+            },
+          } }),
+        }), workerEnv, { props: { google_id: user, email: 'page-list@example.test' } } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { pages: unknown[]; result_page: { has_more: boolean; next_start_row?: number }; response_aggregation_type?: string } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const result = envelope.result.structuredContent;
+        expect(result.pages).toHaveLength(scenario.empty ? 0 : 1);
+        expect(result.result_page.has_more).toBe(!scenario.empty);
+        expect(result.result_page.next_start_row).toBe(scenario.empty ? undefined : 8);
+        if (scenario.expected === undefined) {
+          expect(result).not.toHaveProperty('response_aggregation_type');
+        } else {
+          expect(result.response_aggregation_type).toBe(scenario.expected);
+        }
+        expect(requests).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('reports exhausted provider offsets in direct analytics and page-list RPC results', async () => {
+    const originalFetch = globalThis.fetch;
+    const max = 2_147_483_647;
+    try {
+      for (const [index, name] of ['analytics.query', 'indexing.list_pages'].entries()) {
+        const user = `offset-exhausted-${index}`;
+        await saveUser(workerEnv, user, 'offset@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          expect(JSON.parse(String(init?.body))).toMatchObject({ dimensions: ['page'], startRow: max, rowLimit: 1 });
+          return response({ rows: [{ keys: ['https://example.com/guide/'], clicks: 4, impressions: 80, ctr: 0.05, position: 3 }] });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: {
+            name, arguments: {
+              site_url: 'sc-domain:example.com', start_date: '2026-08-01', end_date: '2026-08-31',
+              row_limit: 1, start_row: max,
+              ...(name === 'analytics.query' ? { dimensions: ['page'] } : {}),
+            },
+          } }),
+        }), workerEnv, { props: { google_id: user, email: 'offset@example.test' } } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { rows?: unknown[]; pages?: unknown[]; result_page?: Record<string, unknown> } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const result = envelope.result.structuredContent;
+        expect(result.rows ?? result.pages).toHaveLength(1);
+        const page = result.result_page ?? result;
+        expect(page).toMatchObject({ has_more: false, truncated: true, offset_exhausted: true });
+        expect(page).not.toHaveProperty('next_start_row');
+        expect(requests).toBe(1);
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -5172,7 +5386,7 @@ describe('Worker orchestration', () => {
               clicks: 4,
               impressions: 80,
               ctr: 0.05,
-              position: 8,
+              ...(topicScoped ? {} : { position: 8 }),
             }],
           });
         }
@@ -5200,17 +5414,18 @@ describe('Worker orchestration', () => {
       expect(unfiltered.structuredContent).toMatchObject({
         query_contains: null,
         device: null,
-        queries: [{ query: 'brand name' }],
+        queries: [{ query: 'brand name', position: 8 }],
       });
       expect(scoped.structuredContent).toMatchObject({
         query_contains: 'seo',
         country: 'DEU',
         device: 'mobile',
-        queries: [{ query: 'seo audit' }],
+        queries: [{ query: 'seo audit', clicks: 4, impressions: 80, ctr: 0.05, position: null }],
       });
       expect(scoped.structuredContent.scope_note).toContain('not all queries');
       expect(scoped.structuredContent.scope_note).toContain('searcher country');
       expect(scoped.structuredContent.scope_note).toContain('device');
+      expect(scoped.structuredContent.scope_note).toContain('Missing average position is null, not zero; observed clicks and impressions are retained.');
       expect(requests).toHaveLength(2);
       expect(requests[0]).toMatchObject({
         dimensions: ['query'],
@@ -5229,6 +5444,24 @@ describe('Worker orchestration', () => {
             { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
           ],
         }],
+      });
+      const topicOnly = await tools['insights.page_queries'].handler({ ...input, query_contains: 'seo' }) as {
+        structuredContent: Record<string, unknown>;
+      };
+      expect(topicOnly.structuredContent).toMatchObject({
+        query_contains: 'seo',
+        country: null,
+        device: null,
+        queries: [{ query: 'seo audit', clicks: 4, impressions: 80, ctr: 0.05, position: null }],
+        scope_note: expect.stringContaining('Missing average position is null, not zero; observed clicks and impressions are retained.'),
+      });
+      expect(requests).toHaveLength(3);
+      expect(requests[2]).toMatchObject({
+        dimensions: ['query'],
+        dimensionFilterGroups: [{ filters: [
+          { dimension: 'page', operator: 'equals', expression: input.page_url },
+          { dimension: 'query', operator: 'contains', expression: 'seo' },
+        ] }],
       });
     } finally {
       globalThis.fetch = originalFetch;
@@ -9570,6 +9803,69 @@ describe('Worker orchestration', () => {
       expect(nextPage.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw up daily down']);
       expect(requests).toHaveLength(6);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('withholds cross-period analytics and decay comparisons only for contradictory concrete aggregation', async () => {
+    const scenarios = [
+      { modes: ['byPage', 'byProperty'], empty: false, reject: true },
+      { modes: ['byPage', 'byPage'], empty: false, reject: false },
+      { modes: ['byPage', undefined], empty: false, reject: false },
+      { modes: ['auto', 'byProperty'], empty: false, reject: false },
+      { modes: ['byPage', 'byProperty'], empty: true, reject: false },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const tool of ['analytics.compare', 'insights.content_decay']) {
+        for (const [index, scenario] of scenarios.entries()) {
+          const server = await createGscMcpServer(
+            workerEnv,
+            { google_id: `period-aggregation-${tool}-${index}`, email: 'aggregation@example.test' },
+            { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+          );
+          const tools = (server as unknown as {
+            _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+          })._registeredTools;
+          let requests = 0;
+          globalThis.fetch = async (input: RequestInfo | URL) => {
+            expect(requestUrl(input)).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+            const period = requests++;
+            return response({
+              rows: scenario.empty && period === 0 ? [] : [{
+                keys: ['https://example.com/shared'], clicks: period === 0 ? 10 : 50,
+                impressions: period === 0 ? 100 : 500, ctr: 0.1, position: 10,
+              }],
+              responseAggregationType: scenario.modes[period],
+            });
+          };
+          const args = tool === 'analytics.compare' ? {
+            site_url: 'sc-domain:example.com', dimension: 'page',
+            start_date_a: '2026-09-01', end_date_a: '2026-09-07',
+            start_date_b: '2026-08-25', end_date_b: '2026-08-31',
+          } : { site_url: 'sc-domain:example.com', compare_days: 14 };
+          const result = tools[tool].handler(args);
+          if (scenario.reject) {
+            await expect(result).rejects.toThrow(/inconsistent response aggregation/i);
+          } else {
+            const payload = (await result) as { structuredContent: Record<string, unknown> };
+            expect(payload.structuredContent[tool === 'analytics.compare' ? 'comparisons' : 'decay_results'])
+              .toHaveLength(scenario.empty ? 0 : 1);
+            const pagination = payload.structuredContent.pagination as Record<string, Record<string, unknown>>;
+            const periodKeys = tool === 'analytics.compare' ? ['period_a', 'period_b'] : ['recent', 'previous'];
+            for (const [period, key] of periodKeys.entries()) {
+              const mode = scenario.modes[period];
+              if ((scenario.empty && period === 0) || mode === undefined || mode === 'auto') {
+                expect(pagination[key]).not.toHaveProperty('response_aggregation_type');
+              } else {
+                expect(pagination[key].response_aggregation_type).toBe(mode);
+              }
+            }
+          }
+          expect(requests).toBe(2);
+        }
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
