@@ -168,13 +168,7 @@
   "_meta": {
     "io.modelcontextprotocol.registry/publisher-provided": {
       "license": "MIT",
-      "tags": [
-        "seo",
-        "google-search-console",
-        "analytics",
-        "search-analytics",
-        "cloudflare-workers"
-      ]
+      "tags": ["seo", "google-search-console", "analytics", "search-analytics", "cloudflare-workers"]
     }
   }
 }

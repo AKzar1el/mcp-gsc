@@ -4,6 +4,7 @@ import {
   searchConsoleDateDescription,
 } from './date-validation';
 import { SEARCH_CONSOLE_PROPERTY_SCHEMA } from './search-console-property-schema';
+import { EXACT_PAGE_URL_SCHEMA } from './exact-page-url-schema';
 import {
   DEFAULT_ANALYSIS_RESULT_LIMIT,
   MAX_ANALYSIS_RESULT_LIMIT,
@@ -40,18 +41,30 @@ export function createQuickWinsInputSchema() {
         "Omit for Google's finalized-only default; 'all' includes recent preliminary Search Analytics rows that may still change. 'final' requests finalized data only.",
       ),
       ...QUICK_WINS_THRESHOLDS_SHAPE,
+      page_url: EXACT_PAGE_URL_SCHEMA.optional().describe(
+        'Optional exact page URL within the selected Search Console property. Google applies a case-sensitive page equals filter before query/page pagination; use instead of page_contains to exclude similarly named sibling URLs.',
+      ),
       page_contains: z.string().trim().min(1).max(240).optional().describe(
         'Optional case-insensitive page URL substring (for example /de/). Google filters matching pages before query/page pagination, so opportunities are limited to that URL subset, not property-wide results.',
       ),
       query_contains: z.string().trim().min(1).max(240).optional().describe(
         'Optional case-insensitive query topic substring (for example technical seo). Google filters matching queries before query/page pagination; combine with page_contains to target one topic in one URL section. Filtered results are not property-wide.',
       ),
+      query: z.string().min(1).max(240).refine((value) => value.trim().length > 0, 'Exact query cannot be blank.').optional().describe(
+        'Optional exact case-sensitive Search Console query, preserved verbatim and filtered at Google before pagination. Use instead of query_contains.',
+      ),
       country: z.string().trim().regex(/^[a-zA-Z]{3}$/, 'Use a three-letter ISO 3166-1 alpha-3 country code such as SVN or DEU.').optional().describe(
         'Optional searcher country (ISO 3166-1 alpha-3, e.g. DEU for Germany), not URL language. Combined with page_contains and query_contains as Google-side AND filters before pagination; the result is not property-wide.',
       ),
+      countries: z.array(z.string().trim().regex(/^[a-zA-Z]{3}$/, 'Use ISO 3166-1 alpha-3 country codes.')).min(1).max(10)
+        .refine((values) => new Set(values.map((value) => value.toUpperCase())).size === values.length, 'Country list cannot contain duplicates.')
+        .optional().describe('Optional 1-10 distinct searcher countries ORed at Google via filterLists, not page languages. Use instead of country, never both.'),
       device: z.enum(['desktop', 'mobile', 'tablet']).optional().describe(
         'Optional Search Console searcher device. Combined with page_contains, query_contains and country as Google-side AND filters before pagination. Omit for all devices; filtered results are not property-wide.',
       ),
+      devices: z.array(z.enum(['desktop', 'mobile', 'tablet'])).min(1).max(3)
+        .refine((values) => new Set(values).size === values.length, 'Device list cannot contain duplicates.')
+        .optional().describe('Optional 1-3 distinct searcher devices ORed at Google via filterLists. Use instead of device, never both.'),
       limit: z
         .number()
         .int()
@@ -69,5 +82,11 @@ export function createQuickWinsInputSchema() {
     .refine(
       ({ min_position, max_position }) => min_position <= max_position,
       POSITION_RANGE_ERROR,
-    );
+    )
+    .superRefine(({ page_url, page_contains, query, query_contains, country, countries, device, devices }, ctx) => {
+      if (page_url && page_contains) ctx.addIssue({ code: 'custom', path: ['page_url'], message: 'Supply either page_contains or page_url, not both.' });
+      if (query !== undefined && query_contains !== undefined) ctx.addIssue({ code: 'custom', path: ['query'], message: 'Supply either query or query_contains, not both.' });
+      if (country && countries) ctx.addIssue({ code: 'custom', path: ['countries'], message: 'Use country or countries, not both.' });
+      if (device && devices) ctx.addIssue({ code: 'custom', path: ['devices'], message: 'Use device or devices, not both.' });
+    });
 }

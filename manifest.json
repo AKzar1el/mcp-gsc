@@ -19,9 +19,7 @@
     "entry_point": "src/index.ts",
     "mcp_config": {
       "command": "node",
-      "args": [
-        "${__dirname}/src/index.ts"
-      ]
+      "args": ["${__dirname}/src/index.ts"]
     }
   },
   "tools": [

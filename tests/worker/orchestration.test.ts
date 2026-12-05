@@ -62,6 +62,807 @@ function createPendingStateBinding() {
 }
 
 describe('Worker orchestration', () => {
+  it('accepts omitted and explicit empty arguments for server.capabilities without a provider request', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const [index, params] of [
+        { name: 'server.capabilities' },
+        { name: 'server.capabilities', arguments: {} },
+      ].entries()) {
+        const reply = await mcpApiHandler.fetch(
+          new Request('https://worker.example/mcp', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json, text/event-stream',
+              'MCP-Protocol-Version': '2025-06-18',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params }),
+          }),
+          workerEnv,
+          { props: { google_id: 'capabilities-no-args-user', email: 'capabilities@example.test' } } as unknown as ExecutionContext,
+        );
+        expect(reply.status).toBe(200);
+        const rpc = await readMcpJsonRpc(reply);
+        expect(rpc.error).toBeUndefined();
+        const result = rpc.result as { isError?: boolean; structuredContent?: Record<string, unknown> };
+        expect(result.isError).not.toBe(true);
+        expect(result.structuredContent?.provider_auth_live_verified).toBe(false);
+        expect(result.structuredContent?.auth_status).toBe('not_connected');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides topic and market scoped Search-visible page discovery without inspecting or mutating URLs', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, string>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-search-visible-pages-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      page_contains: '/de/',
+      query_contains: 'seo audit',
+      country: 'deu',
+      device: 'mobile',
+      end_date: '2026-11-10',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, country: 'germany' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, device: 'watch' })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('indexing.list_pages');
+      expect(guidance).toContain('"site_url":"sc-domain:example.com"');
+      expect(guidance).toContain('"page_contains":"/de/"');
+      expect(guidance).toContain('"query_contains":"seo audit"');
+      expect(guidance).toContain('"country":"DEU"');
+      expect(guidance).toContain('"device":"mobile"');
+      expect(guidance).toContain('"end_date":"2026-11-10"');
+      expect(guidance).toContain('result_page.has_more');
+      expect(guidance).toContain('resolved start_date and end_date');
+      expect(guidance).toContain('not index coverage');
+      expect(guidance).toContain('anonymized queries');
+      expect(guidance).toContain('Never call indexing.request');
+      const exactArgs = {
+        site_url: 'sc-domain:example.com',
+        page_url: 'https://example.com/de/guide/',
+        query_contains: 'seo audit',
+      };
+      expect((await prompt.argsSchema.safeParseAsync(exactArgs)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...exactArgs, page_contains: '/de/' })).success).toBe(false);
+      const exactGuidance = (await prompt.handler(exactArgs)).messages[0].content.text;
+      expect(exactGuidance).toContain('"page_url":"https://example.com/de/guide/"');
+      expect(exactGuidance).toContain('case-sensitive page equals');
+      const queryArgs = {
+        site_url: 'sc-domain:example.com',
+        page_url: exactArgs.page_url,
+        query: 'Technical SEO',
+        search_type: 'image',
+        country: 'deu',
+        device: 'mobile',
+      };
+      const parsed = await prompt.argsSchema.safeParseAsync(queryArgs);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data).toMatchObject(queryArgs);
+      const queryGuidance = (await prompt.handler(queryArgs)).messages[0].content.text;
+      expect(queryGuidance).toContain('"query":"Technical SEO"');
+      expect(queryGuidance).toContain('case-sensitive query equals');
+      expect(queryGuidance).not.toContain('"query_contains":');
+      expect((await prompt.argsSchema.safeParseAsync({ ...queryArgs, query_contains: 'SEO' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...queryArgs, query: '   ' })).success).toBe(false);
+      for (const search_type of ['discover', 'googleNews', 'webMultimodal']) {
+        expect((await prompt.argsSchema.safeParseAsync({ ...queryArgs, search_type })).success).toBe(false);
+      }
+      await expect(prompt.handler({
+        site_url: 'sc-domain:example.com',
+        page_url: 'https://outside.example.net/private/',
+      })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves explicit historical page-discovery dates and rejects invalid ranges before any provider call', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-visible-pages-review'];
+    const scope = { site_url: 'sc-domain:example.com', query: 'Technical SEO', search_type: 'image' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const args = { ...scope, start_date: '2025-06-02', end_date: '2025-06-08' };
+      const parsed = await prompt.argsSchema.safeParseAsync(args);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data).toEqual(args);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"start_date":"2025-06-02"');
+      expect(guidance).toContain('"end_date":"2025-06-08"');
+      expect(guidance).toContain('"query":"Technical SEO"');
+      for (const invalid of [
+        { start_date: '2025-06-09', end_date: '2025-06-08' },
+        { start_date: '2025-02-30' },
+        { end_date: '9999-01-01' },
+        { start_date: '9999-01-01' },
+      ]) {
+        expect((await prompt.argsSchema.safeParseAsync({ ...scope, ...invalid })).success).toBe(false);
+      }
+      for (const dates of [{}, { start_date: '2025-06-02' }, { end_date: '2025-06-08' }]) {
+        const input = { ...scope, ...dates };
+        const result = await prompt.argsSchema.safeParseAsync(input);
+        expect(result.success).toBe(true);
+        expect(result.data).toEqual(input);
+        const text = (await prompt.handler(result.data!)).messages[0].content.text;
+        expect(JSON.parse(text.split('\n')[1])).toEqual(input);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides one combined non-Web page-discovery segment without suggesting invalid query filters', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-search-visible-pages-review'];
+    const scope = {
+      site_url: 'sc-domain:example.com',
+      search_type: 'webMultimodal',
+      page_contains: '/de/',
+      countries: ['deu', 'aut'],
+      devices: ['desktop', 'mobile'],
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(scope)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...scope, countries: ['deu', 'DEU'] })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...scope, country: 'deu' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...scope, device: 'mobile' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...scope, query_contains: 'seo audit' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...scope, search_type: 'maps' })).success).toBe(false);
+      const guidance = (await prompt.handler(scope)).messages[0].content.text;
+      expect(guidance).toContain('"search_type":"webMultimodal"');
+      expect(guidance).toContain('"countries":["DEU","AUT"]');
+      expect(guidance).toContain('"devices":["desktop","mobile"]');
+      expect(guidance).toContain('one combined segment');
+      expect(guidance).toContain('nullable average position');
+      expect(guidance).not.toContain('"query_contains"');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a finalized daily traffic-onset review without provider calls on retrieval', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-daily-onset-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'web',
+      page_contains: '/tools/',
+      country: 'deu',
+      device: 'mobile',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, site_url: 'javascript:alert(1)' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, search_type: 'webMultimodal' })).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, lookback_days: '35' })).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, lookback_days: '36' })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('2026-10-21');
+      expect(guidance).toContain('2026-11-10');
+      expect(guidance).toContain('row_limit=21');
+      const extended = (await prompt.handler({ ...args, lookback_days: '35' })).messages[0].content.text;
+      expect(extended).toContain('2026-10-07');
+      expect(extended).toContain('row_limit=35');
+      const short = (await prompt.handler({ ...args, lookback_days: '14' })).messages[0].content.text;
+      expect(short).toContain('2026-10-28');
+      expect(short).toContain('row_limit=14');
+      await expect(prompt.handler({ ...args, lookback_days: '36' })).rejects.toThrow('lookback_days');
+      expect(guidance).toContain('dimensions=["date"]');
+      expect(guidance).toContain('analytics.query');
+      expect(guidance).toContain('data_state="final"');
+      expect(guidance).toContain('seven days earlier');
+      expect(guidance).toContain('not measured zero');
+      expect(guidance).toContain('"country":"DEU"');
+      expect(guidance).toContain('"device":"MOBILE"');
+      const multimodal = (await prompt.handler({ ...args, search_type: 'webMultimodal' })).messages[0].content.text;
+      expect(multimodal).toContain('"search_type":"webMultimodal"');
+      expect(multimodal).toContain('Never request the unavailable text-query dimension');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      await expect(prompt.handler({ ...args, end_date: futureDate })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps a single exact page URL during daily-onset analysis and safe follow-ups', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-daily-onset-review'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'web',
+      page_url: 'https://blog.example.com/posts/launch',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://blog.example.com/posts/launch"');
+      expect(guidance).toContain('page equals the exact page_url');
+      expect(guidance).not.toContain('page contains the exact page_contains');
+      expect(guidance).toContain('insights.page_queries');
+      expect(guidance).toContain('use gsc-traffic-drop-triage with the same page_url');
+      expect(guidance).toContain('same query_contains topic');
+      expect(guidance).toContain('country/device or countries/devices');
+      expect(guidance).not.toContain('only accepts page_contains');
+      expect(guidance).toContain('row_limit=21');
+      const multimodal = (await prompt.handler({ ...args, search_type: 'webMultimodal' })).messages[0].content.text;
+      expect(multimodal).toContain('page equals the exact page_url');
+      expect(multimodal).toContain('same webMultimodal surface');
+      expect(multimodal).not.toContain('insights.page_queries');
+      expect(multimodal).toContain('gsc-traffic-drop-triage does not accept webMultimodal');
+      await expect(prompt.handler({ ...args, page_contains: '/posts/' })).rejects.toThrow();
+      await expect(prompt.handler({ ...args, page_url: 'https://elsewhere.example/posts/launch' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves multi-country and multi-device daily-onset scopes without extra provider calls', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-daily-onset-review'];
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'webMultimodal',
+      page_contains: '/de/',
+      countries: 'deu,aut',
+      devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.countries).toEqual(['deu', 'aut']);
+    expect(parsed.data?.devices).toEqual(['mobile', 'desktop']);
+    expect((await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com', countries: 'DEU,invalid-country',
+    })).success).toBe(false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","AUT"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('dimensions=["date"]');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('OR within');
+      expect(guidance).toContain('gsc-traffic-drop-triage does not accept webMultimodal');
+      expect(guidance).toContain('same exact property');
+      expect(guidance).not.toContain('Its current arguments cannot preserve multi-value scopes');
+      const webFollowUp = (await prompt.handler({ ...parsed.data, search_type: 'web' })).messages[0].content.text;
+      expect(webFollowUp).toContain('gsc-traffic-drop-triage');
+      expect(webFollowUp).toContain('Its multi-value path preserves lists through identical Google-side filterLists');
+      expect(webFollowUp).toContain('country/device or countries/devices filters without scope narrowing');
+      expect(webFollowUp).toContain('insights.page_queries and insights.query_pages preserve the same countries/devices lists');
+      expect(webFollowUp).not.toContain('Its current arguments cannot preserve multi-value scopes');
+      expect(guidance).toContain('not measured zero');
+      await expect(prompt.handler({ ...parsed.data, country: 'DEU' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, device: 'mobile' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps a query-topic filter throughout daily onset and rejects unsupported multimodal filtering', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-daily-onset-review'];
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'web',
+      page_contains: '/tools/',
+      query_contains: ' technical seo ',
+      countries: 'deu,aut',
+      devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query_contains":"technical seo"');
+      expect(guidance).toContain('query contains the exact query_contains');
+      expect(guidance).toContain('same query_contains topic');
+      expect(guidance).toContain('filterLists');
+      const topicOnly = (await prompt.handler({
+        site_url: 'sc-domain:example.com',
+        end_date: '2026-11-10',
+        search_type: 'web',
+        query_contains: 'technical seo',
+      })).messages[0].content.text;
+      expect(topicOnly).toContain('omit page filtering');
+      expect(topicOnly).toContain('query contains the exact query_contains topic');
+      expect(topicOnly).not.toContain('page contains the exact page_contains');
+      expect((await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com', query_contains: '  ',
+      })).success).toBe(false);
+      await expect(prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).rejects.toThrow(/webMultimodal/);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves an exact case-sensitive query in every daily-onset read and follow-up', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-daily-onset-review'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'image',
+      page_url: 'https://blog.example.com/posts/launch',
+      query: 'Technical SEO',
+      countries: 'deu,aut',
+      devices: 'mobile,desktop',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected provider call'));
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(args);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.query).toBe('Technical SEO');
+      for (const [lookback_days, start] of [['14', '2026-10-28'], ['21', '2026-10-21'], ['35', '2026-10-07']]) {
+        const guidance = (await prompt.handler({ ...parsed.data, lookback_days })).messages[0].content.text;
+        expect(guidance).toContain('"query":"Technical SEO"');
+        expect(guidance).toContain('query equals the exact query (case-sensitive)');
+        expect(guidance).toContain('page equals the exact page_url');
+        expect(guidance).toContain('"countries":["DEU","AUT"]');
+        expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+        expect(guidance).toContain('"search_type":"image"');
+        expect(guidance).toContain(start);
+        expect(guidance).toContain(`row_limit=${lookback_days}`);
+        expect(guidance).toContain('gsc-traffic-drop-triage');
+        expect(guidance).not.toContain('insights.page_queries');
+        expect(guidance).not.toContain('insights.content_decay');
+        expect(guidance).toContain('not measured zero');
+      }
+      const section = (await prompt.handler({ ...parsed.data, page_url: undefined, page_contains: '/tools/' })).messages[0].content.text;
+      expect(section).toContain('page contains the exact page_contains');
+      expect(section).toContain('query equals the exact query (case-sensitive)');
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, query: '   ' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, query: 'x'.repeat(241) })).success).toBe(false);
+      await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow(/query_contains/);
+      await expect(prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).rejects.toThrow(/webMultimodal/);
+      await expect(prompt.handler({ ...parsed.data, page_url: 'https://elsewhere.example/launch' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves finalized Discover and Google News daily-onset scope without query or ranking inference', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-daily-onset-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected provider call'));
+    try {
+      for (const search_type of ['discover', 'googleNews']) {
+        const parsed = await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', end_date: '2026-11-10', lookback_days: '35',
+          search_type, page_url: 'https://blog.example.com/posts/launch', countries: 'deu,aut', devices: 'mobile,desktop',
+        });
+        expect(parsed.success).toBe(true);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain(`"search_type":"${search_type}"`);
+        expect(guidance).toContain('2026-10-07');
+        expect(guidance).toContain('dimensions=["date"] only, row_limit=35');
+        expect(guidance).toContain('aggregation_type="auto", data_state="final"');
+        expect(guidance).toContain('page equals the exact page_url');
+        expect(guidance).toContain('"countries":["DEU","AUT"]');
+        expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+        expect(guidance).toContain('average position is unavailable');
+        expect(guidance).toContain('not measured zero');
+        expect(guidance).toContain('same exact property');
+        expect(guidance).toContain('same search_type');
+        expect(guidance).not.toContain('insights.page_queries');
+        expect(guidance).not.toContain('recommend gsc-traffic-drop-triage');
+        const section = (await prompt.handler({ ...parsed.data, page_url: undefined, page_contains: '/posts/' })).messages[0].content.text;
+        expect(section).toContain('page contains the exact page_contains');
+        expect(section).not.toContain('page equals the exact page_url');
+        expect(section).toContain('same search_type');
+        for (const selector of [{ query: 'Technical SEO' }, { query_contains: 'seo' }]) {
+          await expect(prompt.handler({ ...parsed.data, ...selector })).rejects.toThrow(new RegExp(search_type));
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides bounded top-query cohort movement without Google calls on prompt retrieval', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-query-cohort-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'image',
+      page_contains: '/de/',
+      query_contains: 'sitemap',
+      country: 'deu',
+      device: 'mobile',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, site_url: 'javascript:bad' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, search_type: 'webMultimodal' })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('2026-11-04');
+      expect(guidance).toContain('2026-11-10');
+      expect(guidance).toContain('2026-10-28');
+      expect(guidance).toContain('2026-11-03');
+      expect(guidance).toContain('dimensions=["query"]');
+      expect(guidance).toContain('row_limit=100');
+      expect(guidance).toContain('data_state="final"');
+      expect(guidance).toContain('not measured zero');
+      expect(guidance).toContain('"country":"DEU"');
+      expect(guidance).toContain('"device":"MOBILE"');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      await expect(prompt.handler({ ...args, end_date: futureDate })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves multi-country and multi-device query-cohort scopes in both periods', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-query-cohort-review'];
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      countries: 'deu,svn',
+      devices: 'mobile,desktop',
+      query_contains: 'sitemap',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.countries).toEqual(['deu', 'svn']);
+    expect(parsed.data?.devices).toEqual(['mobile', 'desktop']);
+    expect((await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      countries: 'DEU,not-a-country',
+    })).success).toBe(false);
+    expect((await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      countries: 'DEU,deu',
+    })).success).toBe(false);
+    expect((await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      devices: 'mobile,mobile',
+    })).success).toBe(false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('OR within');
+      expect(guidance).toContain('identically to BOTH');
+      expect(guidance).toContain('insights.query_pages with the same countries/devices arrays');
+      expect(guidance).not.toContain('cannot preserve the multi-value scope');
+      await expect(prompt.handler({ ...parsed.data, country: 'DEU' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, device: 'mobile' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('isolates one property-authorized exact page in both query-cohort weeks', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-query-cohort-review'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      page_url: 'https://example.com/de/guide/',
+      query_contains: 'analytics',
+      countries: 'deu,svn',
+      devices: 'mobile,desktop',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(args);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.page_url).toBe(args.page_url);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/de/guide/"');
+      expect(guidance).toContain('page equals the exact page_url');
+      expect(guidance).toContain('identically to BOTH periods');
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('Do not broaden');
+      await expect(prompt.handler({ ...parsed.data, page_contains: '/de/' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, page_url: 'https://outsider.example.net/' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('omits empty query-cohort filters when unscoped and retains device-only filtering', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-query-cohort-review'];
+    const base = { site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'web' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const unscoped = (await prompt.handler(base)).messages[0].content.text;
+      expect(unscoped).toContain('omit dimension_filter_groups entirely');
+      expect(unscoped).not.toContain('Apply one AND dimension_filter_groups');
+      const deviceOnly = (await prompt.handler({ ...base, device: 'mobile' })).messages[0].content.text;
+      expect(deviceOnly).toContain('device equals MOBILE');
+      expect(deviceOnly).not.toContain('omit dimension_filter_groups entirely');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a finalized page-cohort review with identical multi-segment scopes and no provider calls', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-page-cohort-review'];
+    expect(prompt).toBeDefined();
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-06-20',
+      search_type: 'image',
+      page_contains: '/tools/',
+      query_contains: 'technical seo',
+      countries: 'deu,svn',
+      devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.countries).toEqual(['deu', 'svn']);
+    expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', countries: 'invalid-value' })).success).toBe(false);
+    expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', countries: 'DEU,deu' })).success).toBe(false);
+    expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', devices: 'mobile,mobile' })).success).toBe(false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('2026-06-14');
+      expect(guidance).toContain('2026-06-07');
+      expect(guidance).toContain('dimensions=["page"]');
+      expect(guidance).toContain('row_limit=100');
+      expect(guidance).toContain('data_state="final"');
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('"query_contains":"technical seo"');
+      expect(guidance).toContain('query contains');
+      expect(guidance).toContain('same query topic');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('identically to BOTH');
+      expect(guidance).toContain('not measured zero');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ ...parsed.data, country: 'DEU' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, device: 'mobile' })).rejects.toThrow();
+      expect((await prompt.argsSchema.safeParseAsync({ ...parsed.data, query_contains: '   ' })).success).toBe(false);
+      await expect(prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).rejects.toThrow('Query topic filtering is not available for webMultimodal');
+      expect((await prompt.argsSchema.safeParseAsync({ ...parsed.data, search_type: 'webMultimodal', query_contains: undefined })).success).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves exact query in finalized page cohorts without redundant query grouping', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-page-cohort-review'];
+    const input = { site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'image', query: 'Technical SEO', page_contains: '/tools/', countries: 'deu,svn', devices: 'mobile,desktop' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(input);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.query).toBe(input.query);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query":"Technical SEO"');
+      expect(guidance).toContain('query equals the exact query (case-sensitive)');
+      expect(guidance).toContain('dimensions=["page"]');
+      expect(guidance).toContain('"start_date_b":"2026-06-07"');
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('identically to BOTH');
+      const followUp = guidance.split('\n5. ')[1].split('\n6. ')[0];
+      expect(followUp).toContain('stop after the page cohort comparison');
+      expect(followUp).not.toContain('call one additional analytics.query');
+      await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow('either query or query_contains');
+      await expect(prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).rejects.toThrow('Query');
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query: '   ' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it('supports finalized Discover and Google News page cohorts without query or position inference', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-page-cohort-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const search_type of ['discover', 'googleNews']) {
+        const parsed = await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type, page_contains: '/articles/', countries: 'deu,svn', devices: 'mobile,desktop' });
+        expect(parsed.success).toBe(true);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain(`"search_type":"${search_type}"`);
+        expect(guidance).toContain('"start_date_b":"2026-06-07"');
+        expect(guidance).toContain('dimensions=["page"]');
+        expect(guidance).toContain('Call analytics.query exactly twice');
+        expect(guidance).toContain('aggregation_type="auto"');
+        expect(guidance).toContain('"countries":["DEU","SVN"]');
+        expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+        expect(guidance).toContain('identically to BOTH');
+        expect(guidance).toContain('average position is unavailable');
+        const followUp = guidance.split('\n5. ')[1].split('\n6. ')[0];
+        expect(followUp).toContain('Do not request query grouping or query filters');
+        expect(followUp).not.toContain('call one additional analytics.query');
+        await expect(prompt.handler({ ...parsed.data, query: 'SEO' })).rejects.toThrow('Query filtering is not available');
+        await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow('Query topic filtering is not available');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('omits nonexistent page-cohort filters when unscoped and preserves device-only scope', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-page-cohort-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const base = { site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'web' };
+      const unscoped = (await prompt.handler(base)).messages[0].content.text;
+      expect(unscoped).toContain('omit dimension_filter_groups entirely');
+      expect(unscoped).not.toContain('Apply an identical AND dimension_filter_groups');
+
+      const deviceOnly = (await prompt.handler({ ...base, device: 'mobile' })).messages[0].content.text;
+      expect(deviceOnly).toContain('device equals');
+      expect(deviceOnly).not.toContain('omit dimension_filter_groups entirely');
+      expect(deviceOnly).not.toContain('page contains the exact page_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('offers a scoped read-only traffic-drop workflow as an MCP prompt', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
@@ -94,6 +895,7 @@ describe('Worker orchestration', () => {
       site_url: 'sc-domain:example.com',
       end_date: '2026-11-10',
       page_contains: '/de/',
+      query_contains: 'technical seo',
       search_type: 'image',
       country: 'deu',
       device: 'mobile',
@@ -102,15 +904,742 @@ describe('Worker orchestration', () => {
     expect(segmentedGuidance).toContain('"search_type":"image"');
     expect(segmentedGuidance).toContain('"country":"DEU"');
     expect(segmentedGuidance).toContain('"device":"MOBILE"');
+    expect(segmentedGuidance).toContain('"query_contains":"technical seo"');
+    expect(segmentedGuidance).toContain('query contains');
     expect(segmentedGuidance).toContain('reports.weekly_digest');
     expect(segmentedGuidance).toContain('insights.content_decay');
+    const decayFollowUp = segmentedGuidance.split('\n').find((line) => line.includes('3. Use insights.content_decay with compare_days=28'));
+    expect(decayFollowUp).toContain('query_contains');
     expect(segmentedGuidance).toContain('analytics.compare');
     expect(segmentedGuidance).toContain('identical Google-side filters');
     expect(segmentedGuidance).toContain('segment-only');
     expect(segmentedGuidance).toContain('not zero traffic');
     await expect(prompts['gsc-traffic-drop-triage'].handler({
+      site_url: 'sc-domain:example.com',
+      end_date: '2999-01-01',
+      country: 'deu',
+    })).rejects.toThrow('end_date');
+    await expect(prompts['gsc-traffic-drop-triage'].handler({
       site_url: 'https://example.com/?unexpected=1',
     })).rejects.toThrow();
+  });
+
+  it('omits phantom Google filters in unscoped and country-only traffic-drop comparisons', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, string>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const unscoped = (await prompts['gsc-traffic-drop-triage'].handler({
+        site_url: 'sc-domain:example.com', end_date: '2026-06-20',
+      })).messages[0].content.text;
+      const unscopedCompare = unscoped.split('\n').find((line) => line.startsWith('4. When a targeted hypothesis'));
+      expect(unscopedCompare).toContain('omit dimension_filter_groups entirely');
+      expect(unscopedCompare).not.toContain('page contains the supplied URL section');
+
+      const countryOnly = (await prompts['gsc-traffic-drop-triage'].handler({
+        site_url: 'sc-domain:example.com', end_date: '2026-06-20', country: 'deu',
+      })).messages[0].content.text;
+      const countryCompare = countryOnly.split('\n').find((line) => line.startsWith('4. When a targeted hypothesis'));
+      expect(countryCompare).toContain('country equals its uppercase ISO alpha-3 code');
+      expect(countryCompare).not.toContain('page contains the supplied URL section');
+      expect(countryCompare).not.toContain('query contains the optional search topic');
+      expect(countryCompare).not.toContain('omit dimension_filter_groups entirely');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps an exact-page traffic decline isolated from sibling URLs', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-traffic-drop-triage'];
+    const input = {
+      site_url: 'sc-domain:example.com',
+      page_url: 'https://example.com/de/tools/sitemap-checker',
+      end_date: '2026-06-20',
+      query_contains: 'seo',
+      countries: 'deu,svn',
+      devices: 'mobile,desktop',
+    };
+    const parsed = await prompt.argsSchema.safeParseAsync(input);
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/de/tools/sitemap-checker"');
+      expect(guidance).toContain('"start_date_a":"2026-06-14"');
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('dimensions=["date"]');
+      expect(guidance).toContain('dimension="page", operator="equals"');
+      expect(guidance).toContain('query contains');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('insights.content_decay with compare_days=28');
+      expect(guidance).toContain('page_url (Google-side case-sensitive equals in both periods)');
+      expect(guidance).toContain('same query_contains');
+      expect(guidance).not.toContain('both accept URL substrings rather than this exact page');
+      expect(guidance).not.toContain('2. Start with reports.weekly_digest');
+      expect(guidance).toContain('missing days are unknown');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ ...parsed.data, page_contains: '/de/' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, page_url: 'https://other.example.net/private' })).rejects.toThrow();
+      const single = (await prompt.handler({
+        site_url: 'sc-domain:example.com', page_url: input.page_url,
+        end_date: input.end_date, country: 'deu', device: 'mobile',
+      })).messages[0].content.text;
+      expect(single).toContain('dimension="page", operator="equals"');
+      expect(single).toContain('"country":"DEU"');
+      expect(single).toContain('"device":"MOBILE"');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves an exact query throughout finalized traffic-drop triage without provider calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-traffic-drop-triage'];
+    const input = { site_url: 'sc-domain:example.com', query: 'Technical SEO', end_date: '2026-06-20', search_type: 'image' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected network request'));
+    try {
+      for (const segment of [{}, { page_url: 'https://example.com/tools/', countries: 'deu,svn', devices: 'mobile,desktop' }, { page_contains: '/de/', country: 'deu', device: 'mobile' }]) {
+        const parsed = await prompt.argsSchema.safeParseAsync({ ...input, ...segment });
+        expect(parsed.success).toBe(true);
+        expect(parsed.data?.query).toBe(input.query);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain('"query":"Technical SEO"');
+        expect(guidance).toContain('query equals the exact query (case-sensitive)');
+        expect(guidance).toContain('call analytics.query exactly twice');
+        expect(guidance).toContain('"start_date_a":"2026-06-14"');
+        expect(guidance).toContain('"start_date_b":"2026-06-07"');
+        expect(guidance).toContain('analytics.compare');
+        expect(guidance).toContain('missing days are unknown');
+        expect(guidance).toContain('"search_type":"image"');
+        if ('page_url' in segment) {
+          expect(guidance).toContain('page equals the exact page_url (case-sensitive)');
+          expect(guidance).toContain('"countries":["DEU","SVN"]');
+          expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+          expect(guidance).toContain('country filterLists');
+          expect(guidance).toContain('device filterLists');
+        } else if ('page_contains' in segment) {
+          expect(guidance).toContain('page contains the supplied page_contains');
+          expect(guidance).toContain('country equals its uppercase ISO alpha-3 code');
+          expect(guidance).toContain('device equals its uppercase type');
+        }
+        expect(guidance).toContain('insights.content_decay with compare_days=28');
+        expect(guidance).toContain('instead of the optional analytics.compare');
+        expect(guidance).toContain('end_date=end_date_a');
+        expect(guidance).toContain('rolling 16-month');
+        expect(guidance).toContain('same case-sensitive query');
+        expect(guidance).toContain('lowercase device values');
+        expect(guidance).toContain('not the seven-day windows');
+        expect(guidance).toContain('not an automatic call');
+        expect(guidance).not.toContain('insights.page_queries');
+        expect(guidance).not.toContain('gsc-page-cohort-review');
+        expect(guidance).not.toContain('gsc-daily-onset-review');
+      }
+      await expect(prompt.handler({ ...input, query_contains: 'SEO' })).rejects.toThrow('query or query_contains');
+      await expect(prompt.handler({ ...input, page_url: 'https://other.test/' })).rejects.toThrow('must belong to the site_url');
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      await expect(prompt.handler({ ...input, end_date: today })).rejects.toThrow('require finalized Search Console dates');
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query: '   ' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query: 'x'.repeat(241) })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps multi-region/device traffic-drop triage within matching finalized Google scopes', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-traffic-drop-triage'];
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-06-20',
+      search_type: 'web',
+      page_contains: '/tools/',
+      query_contains: 'technical seo',
+      countries: 'deu,svn',
+      devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.countries).toEqual(['deu', 'svn']);
+    expect(parsed.data?.devices).toEqual(['mobile', 'desktop']);
+    expect((await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com', countries: 'DEU,invalid-country',
+    })).success).toBe(false);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","SVN"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('"query_contains":"technical seo"');
+      expect(guidance).toContain('query contains');
+      expect(guidance).toContain('"start_date_a":"2026-06-14"');
+      expect(guidance).toContain('"start_date_b":"2026-06-07"');
+      expect(guidance).toContain('dimensions=["date"]');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('OR within');
+      expect(guidance).toContain('insights.page_queries preserves the query_contains topic');
+      expect(guidance).toContain('gsc-page-cohort-review with the same query_contains topic');
+      expect(guidance).not.toContain('do not use gsc-page-cohort-review');
+      expect(guidance).not.toContain('cannot preserve multi-value scopes');
+      expect(guidance).toContain('reports.weekly_digest and insights.content_decay preserve the same countries/devices arrays');
+      expect(guidance).toContain('missing days are unknown');
+      expect(guidance).toContain('Never call indexing.request');
+      await expect(prompt.handler({ ...parsed.data, country: 'DEU' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, device: 'mobile' })).rejects.toThrow();
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      await expect(prompt.handler({ ...parsed.data, end_date: futureDate })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a finalized country-movement review without calling Google on prompt retrieval', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-country-movement-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'image',
+      page_contains: '/de/',
+      query_contains: 'technical seo',
+      device: 'mobile',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, site_url: 'javascript:alert(1)' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, search_type: 'webMultimodal' })).success).toBe(true);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('sc-domain:example.com');
+      expect(guidance).toContain('2026-11-04');
+      expect(guidance).toContain('2026-10-28');
+      expect(guidance).toContain('dimension=country');
+      expect(guidance).toContain('analytics.compare');
+      expect(guidance).toContain('"search_type":"image"');
+      expect(guidance).toContain('"page_contains":"/de/"');
+      expect(guidance).toContain('"query_contains":"technical seo"');
+      expect(guidance).toContain('query contains');
+      expect(guidance).toContain('"device":"MOBILE"');
+      expect(guidance).toContain('Searcher country is not page language');
+      const selected = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        end_date: '2026-11-10',
+        search_type: 'image',
+        page_contains: '/de/',
+        devices: 'mobile,tablet',
+      });
+      expect(selected.success).toBe(true);
+      const combined = (await prompt.handler(selected.data!)).messages[0].content.text;
+      expect(combined).toContain('"devices":["MOBILE","TABLET"]');
+      expect(combined).toContain('filterLists');
+      expect(combined).toContain('dimension=country');
+      expect(combined).toContain('same device list');
+      await expect(prompt.handler({ ...args, devices: ['mobile', 'tablet'] })).rejects.toThrow();
+      const repeated = await prompt.argsSchema.safeParseAsync({
+        site_url: args.site_url, devices: 'mobile,mobile',
+      });
+      expect(repeated.success).toBe(false);
+      await expect(prompt.handler({ site_url: args.site_url, devices: ['mobile', 'mobile'] })).rejects.toThrow('duplicates');
+      await expect(prompt.handler({ ...args, search_type: 'webMultimodal' })).rejects.toThrow();
+      const multimodal = (await prompt.handler({ ...args, query_contains: undefined, search_type: 'webMultimodal' })).messages[0].content.text;
+      expect(multimodal).toContain('"search_type":"webMultimodal"');
+      expect(multimodal).toContain('Text-query dimensions and filters are unavailable');
+      expect(guidance).toContain('missing rows are not zero');
+      expect(guidance).toContain('not exhaustive');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      await expect(prompt.handler({ ...args, end_date: futureDate })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('omits absent page and query filters from country-movement guidance', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-country-movement-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const unscoped = (await prompt.handler({ site_url: 'sc-domain:example.com', search_type: 'web' })).messages[0].content.text;
+      expect(unscoped).toContain('omit dimension_filter_groups entirely');
+      expect(unscoped).not.toContain('page contains the exact page_contains');
+      expect(unscoped).not.toContain('query contains the exact query_contains topic');
+
+      const deviceOnly = (await prompt.handler({ site_url: 'sc-domain:example.com', search_type: 'web', device: 'mobile' })).messages[0].content.text;
+      expect(deviceOnly).toContain('device equals the uppercase singular device');
+      expect(deviceOnly).not.toContain('page contains the exact page_contains');
+      expect(deviceOnly).not.toContain('query contains the exact query_contains topic');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves exact-page scope when comparing observed searcher-country movement', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-country-movement-review'];
+    const input = {
+      site_url: 'sc-domain:example.com',
+      page_url: 'https://example.com/de/tools/sitemap-checker',
+      end_date: '2026-06-20',
+      query_contains: 'technical seo',
+      devices: 'mobile,desktop',
+    };
+    const parsed = await prompt.argsSchema.safeParseAsync(input);
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/de/tools/sitemap-checker"');
+      expect(guidance).toContain('"start_date_a":"2026-06-14"');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('dimension=country');
+      expect(guidance).toContain('dimension="page", operator="equals"');
+      expect(guidance).toContain('case-sensitive');
+      expect(guidance).toContain('query contains');
+      expect(guidance).toContain('same device list');
+      expect(guidance).not.toContain('page contains the exact page_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ ...parsed.data, page_contains: '/de/' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, page_url: 'https://outside.example.net/tools/sitemap-checker' })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('uses a query drilldown for exact-page country movement without broadening scope', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-country-movement-review'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      page_url: 'https://example.com/de/tools/sitemap-checker',
+      end_date: '2026-06-20',
+      search_type: 'web',
+      query_contains: 'sitemap',
+      devices: ['mobile', 'tablet'],
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const exactPage = (await prompt.handler(args)).messages[0].content.text;
+      expect(exactPage).toContain('dimension=query');
+      expect(exactPage).toContain('page equals the exact page_url');
+      expect(exactPage).toContain('same query contains topic');
+      expect(exactPage).toContain('same device list');
+      expect(exactPage).not.toContain('dimension=page');
+
+      const multimodal = (await prompt.handler({
+        ...args, query_contains: undefined, search_type: 'webMultimodal',
+      })).messages[0].content.text;
+      expect(multimodal).not.toContain('dimension=query');
+      expect(multimodal).not.toContain('dimension=page');
+      expect(multimodal).toContain('no text-query drilldown');
+
+      const section = (await prompt.handler({
+        ...args, page_url: undefined, page_contains: '/de/',
+      })).messages[0].content.text;
+      expect(section).toContain('dimension=page');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves exact-query scope across finalized country movement and follow-ups', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-country-movement-review'];
+    const input = { site_url: 'sc-domain:example.com', end_date: '2026-06-20', query: 'Technical SEO', devices: 'mobile,desktop' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(input);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.query).toBe(input.query);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query":"Technical SEO"');
+      expect(guidance).toContain('query equals the exact query (case-sensitive)');
+      expect(guidance).toContain('dimension=country');
+      expect(guidance).toContain('dimension=page');
+      expect(guidance).toContain('"start_date_b":"2026-06-07"');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).not.toContain('query contains topic filter');
+      const both = (await prompt.handler({ ...parsed.data, page_url: 'https://example.com/de/guide/' })).messages[0].content.text;
+      expect(both).toContain('Stop after the bounded country comparison');
+      expect(both).not.toContain('dimension=query');
+      expect(both).not.toContain('dimension=page');
+      await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).rejects.toThrow();
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query: '   ' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it.each(['discover', 'googleNews'])('preserves country movement scope for %s without inventing query or position evidence', async (search_type) => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-country-movement-review'];
+    const input = {
+      site_url: 'sc-domain:example.com', end_date: '2026-06-20',
+      search_type, page_url: 'https://example.com/de/guide/', devices: 'mobile,tablet',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(input);
+      expect(parsed.success).toBe(true);
+      const exact = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(exact).toContain(JSON.stringify(search_type));
+      expect(exact).toContain('"start_date_a":"2026-06-14"');
+      expect(exact).toContain('"start_date_b":"2026-06-07"');
+      expect(exact).toContain('"devices":["MOBILE","TABLET"]');
+      expect(exact).toContain('dimension=country');
+      expect(exact).toContain('dimension="page", operator="equals"');
+      expect(exact).toContain('data_state=final');
+      expect(exact).toContain('average position is unavailable');
+      expect(exact).toContain('no text-query drilldown');
+      expect(exact).not.toContain('dimension=query');
+      expect(exact).not.toContain('dimension=page');
+      const section = (await prompt.handler({ ...parsed.data, page_url: undefined, page_contains: '/de/' })).messages[0].content.text;
+      expect(section).toContain('page contains the exact page_contains');
+      expect(section).toContain('dimension=page');
+      expect(section).toContain('same search surface');
+      expect(section).toContain('same device list');
+      await expect(prompt.handler({ ...parsed.data, query: 'Technical SEO' })).rejects.toThrow('Query filtering');
+      await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow('Query filtering');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a finalized device-movement comparison without contacting Google', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-device-movement-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'image',
+      page_contains: '/de/',
+      country: 'deu',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, site_url: 'javascript:bad' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, search_type: 'webMultimodal' })).success).toBe(true);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('2026-11-04');
+      expect(guidance).toContain('2026-10-28');
+      expect(guidance).toContain('dimension=device');
+      expect(guidance).toContain('analytics.compare');
+      expect(guidance).toContain('"country":"DEU"');
+      expect(guidance).toContain('"page_contains":"/de/"');
+      expect(guidance).toContain('missing rows are not zero');
+      expect(guidance).toContain('Never call indexing.request');
+      expect((await prompt.handler({ ...args, search_type: 'webMultimodal' })).messages[0].content.text).toContain('text-query dimension');
+      expect((await prompt.handler({ ...args, search_type: 'googleNews' })).messages[0].content.text).toContain('average position is unavailable');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const futureDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+      await expect(prompt.handler({ ...args, end_date: futureDate })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('omits absent page and country filters from device-movement guidance', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-device-movement-review'];
+    const base = { site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'web' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const compareStep = (args: Record<string, unknown>): Promise<string> =>
+        prompt.handler(args).then(({ messages }) => messages[0].content.text.split('2. Call analytics.compare')[1].split('\n3. Show only')[0]);
+      const unscoped = await compareStep(base);
+      expect(unscoped).toContain('omit dimension_filter_groups entirely');
+      expect(unscoped).not.toContain('page contains the exact page_contains');
+      const countryOnly = await compareStep({ ...base, country: 'deu' });
+      expect(countryOnly).toContain('country equals');
+      expect(countryOnly).not.toContain('page contains the exact page_contains');
+      const pageOnly = await compareStep({ ...base, page_contains: '/de/' });
+      expect(pageOnly).toContain('page contains the exact page_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps combined searcher-country scope in device movement and its optional follow-up', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-device-movement-review'];
+    const input = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-06-20',
+      search_type: 'web',
+      page_contains: '/de/',
+      countries: 'deu,usa',
+    };
+    const parsed = await prompt.argsSchema.safeParseAsync(input);
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","USA"]');
+      expect(guidance).toContain('"country":null');
+      expect(guidance).toContain('"page_contains":"/de/"');
+      expect(guidance).toContain('dimension=device');
+      expect(guidance).toContain('Google-side filterLists');
+      expect(guidance).toContain('OR within the country dimension');
+      expect(guidance).toContain('same country list');
+      expect(guidance).toContain('combined searcher-country scope');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ ...parsed.data, country: 'DEU' })).rejects.toThrow('either country or countries');
+      await expect(prompt.handler({ ...parsed.data, countries: ['deu', 'DEU'] })).rejects.toThrow('duplicates');
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, countries: 'DEU,invalid' })).success).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps an exact landing page in both device periods and its read-only drilldown', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-device-movement-review'];
+    const input = {
+      site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'web',
+      page_url: 'https://example.com/de/tool', countries: 'deu,usa',
+    };
+    const parsed = await prompt.argsSchema.safeParseAsync(input);
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/de/tool"');
+      expect(guidance).toContain('page equals the exact page_url');
+      expect(guidance).toContain('case-sensitive');
+      expect(guidance).toContain('both weeks');
+      expect(guidance).toContain('dimension=query');
+      expect(guidance).toContain('same country list');
+      expect(guidance).not.toContain('page contains the exact page_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ ...parsed.data, page_contains: '/de/' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data, page_url: 'https://outside.example.net/tool' })).rejects.toThrow();
+      const visual = (await prompt.handler({ ...parsed.data, search_type: 'webMultimodal' })).messages[0].content.text;
+      expect(visual).toContain('no query drilldown');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('skips unsupported exact-page query drilldowns for Discover and Google News device reports', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-device-movement-review'];
+    const base = {
+      site_url: 'sc-domain:example.com', end_date: '2026-06-20',
+      page_url: 'https://example.com/de/tool', countries: ['DEU', 'AUT'],
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const search_type of ['discover', 'googleNews']) {
+        const text = (await prompt.handler({ ...base, search_type })).messages[0].content.text;
+        const followUp = text.split('\n6. ')[1].split('\nNever call')[0];
+        expect(followUp).not.toContain('dimension=query');
+        expect(followUp).not.toContain('call analytics.query');
+        expect(followUp).toContain('no text-query drilldown');
+        expect(followUp.toLowerCase()).toContain('stop after the device comparison');
+        expect(text).toContain('same country list');
+      }
+      const web = (await prompt.handler({ ...base, search_type: 'web' })).messages[0].content.text;
+      expect(web).toContain('dimension=query');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  }, 20_000);
+
+  it('preserves exact query in finalized device movement and compatible follow-ups', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-device-movement-review'];
+    const input = { site_url: 'sc-domain:example.com', end_date: '2026-06-20', query: 'Technical SEO', countries: 'deu,aut', page_contains: '/de/' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(input);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.query).toBe(input.query);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query":"Technical SEO"');
+      expect(guidance).toContain('query equals the exact query (case-sensitive)');
+      expect(guidance).toContain('dimension=device');
+      expect(guidance).toContain('"start_date_b":"2026-06-07"');
+      expect(guidance).toContain('"countries":["DEU","AUT"]');
+      const followUp = guidance.split('\n6. ')[1].split('\nNever call')[0];
+      expect(followUp).toContain('grouped by page');
+      expect(followUp).toContain('query equals the exact query (case-sensitive)');
+      expect(followUp).toContain('same country list');
+      const both = (await prompt.handler({ ...parsed.data, page_contains: undefined, page_url: 'https://example.com/de/tool' })).messages[0].content.text;
+      expect(both).toContain('stop after the device comparison');
+      expect(both.split('\n6. ')[1].split('\nNever call')[0]).not.toContain('call analytics.query');
+      for (const search_type of ['discover', 'googleNews', 'webMultimodal']) {
+        await expect(prompt.handler({ ...parsed.data, search_type })).rejects.toThrow('Query filtering');
+      }
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query: '   ' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves query-topic scope in device movement and the bounded drilldown', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-device-movement-review'];
+    const input = { site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'web', query_contains: 'technical seo', countries: 'deu,aut', page_contains: '/de/' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(input);
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.query_contains).toBe(input.query_contains);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query_contains":"technical seo"');
+      expect(guidance).toContain('"countries":["DEU","AUT"]');
+      expect(guidance).toContain('"start_date_b":"2026-06-07"');
+      expect(guidance).toContain('query contains the exact query_contains topic');
+      const followUp = guidance.split('\n6. ')[1].split('\nNever call')[0];
+      expect(followUp).toContain('grouped by page');
+      expect(followUp).toContain('query contains');
+      expect(followUp).toContain('same country list');
+      const exactPage = (await prompt.handler({ ...parsed.data, page_contains: undefined, page_url: 'https://example.com/de/tool' })).messages[0].content.text;
+      const exactPageFollowUp = exactPage.split('\n6. ')[1].split('\nNever call')[0];
+      expect(exactPageFollowUp).toContain('dimension=query');
+      expect(exactPageFollowUp).toContain('query contains');
+      expect(exactPageFollowUp).toContain('page equals');
+      await expect(prompt.handler({ ...parsed.data, query: 'Technical SEO' })).rejects.toThrow('either query or query_contains');
+      for (const search_type of ['discover', 'googleNews', 'webMultimodal']) {
+        await expect(prompt.handler({ ...parsed.data, search_type })).rejects.toThrow('Query filtering');
+      }
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query_contains: '   ' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...input, query_contains: 'x'.repeat(121) })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('offers a property-scoped index-status triage prompt without Google requests', async () => {
@@ -141,11 +1670,716 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('noindex');
       expect(guidance).toContain('not a live URL test');
       expect(guidance).toContain('Never call indexing.request');
+      expect(guidance).toContain('no remaining URL Inspection budget counter');
+      expect(guidance).toContain('Do not invent a remaining budget or exact retry-unit total');
       expect(fetchSpy).not.toHaveBeenCalled();
       await expect(prompts['gsc-index-status-triage'].handler({
         site_url: 'sc-domain:example.com',
         inspection_url: 'https://unrelated.test/',
       })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides exact-page index versus traffic evidence without equating missing rows to zero', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-url-index-visibility-review'];
+    expect(prompt).toBeDefined();
+    const parsed = await prompt.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/tool/',
+      end_date: '2026-11-10', query_contains: 'seo', search_type: 'image',
+      countries: 'DEU,AUT', devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const text = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      for (const required of [
+        '"page_url":"https://example.com/de/tool/"', '2026-11-04', '2026-10-28',
+        'analytics.query', 'urls.inspect', 'case-sensitive', 'operator="equals"',
+        'query contains', 'countries', 'devices', 'normal Search Analytics',
+        'one URL Inspection', 'missing', 'not measured zero', 'not a live URL test',
+        'cannot establish causation', 'Never call indexing.request',
+        'no remaining URL Inspection budget counter',
+        'Do not invent a remaining budget or exact retry-unit total',
+        'response_aggregation_type="byPage" in both responses',
+        'missing, auto, byProperty or any other aggregation type',
+        'withhold absolute and percentage differences',
+      ]) expect(text).toContain(required);
+      expect(text).not.toContain('page contains page_url');
+      const exact = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/tool/',
+        end_date: '2026-11-10', query: 'Technical SEO', search_type: 'image',
+        countries: 'DEU,AUT', devices: 'mobile,desktop',
+      });
+      expect(exact.success).toBe(true);
+      expect(exact.data?.query).toBe('Technical SEO');
+      const exactText = (await prompt.handler(exact.data!)).messages[0].content.text;
+      for (const required of [
+        '"query":"Technical SEO"', '"page_url":"https://example.com/de/tool/"',
+        '"countries":["DEU","AUT"]', '"devices":["MOBILE","DESKTOP"]',
+        '"search_type":"image"', '2026-11-04', '2026-10-28',
+        'dimension="query", operator="equals", expression=query',
+        'never replace exact query equality with a substring',
+        'URL Inspection is URL-level', 'cannot inherit Search Analytics query',
+        'not measured zero', 'normal Search Analytics', 'not a live URL test',
+        'response_aggregation_type="byPage" in both responses',
+        'withhold absolute and percentage differences',
+      ]) expect(exactText).toContain(required);
+      await expect(prompt.handler({ ...exact.data!, query_contains: 'SEO' }))
+        .rejects.toThrow('query or query_contains');
+      expect((await prompt.argsSchema.safeParseAsync({ ...exact.data!, query: '   ' })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...exact.data!, query: 'x'.repeat(241) })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url: 'https://elsewhere.test/' }))
+        .rejects.toThrow('must belong to the site_url');
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url: 'https://example.com/', end_date: '2099-01-01' }))
+        .rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it.each(['discover', 'googleNews', 'webMultimodal'])('keeps exact-page visibility and index evidence separate for %s', async (search_type) => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-url-index-visibility-review'];
+    const scope = {
+      site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/tool/',
+      end_date: '2026-11-10', search_type, countries: 'DEU,AUT', devices: 'mobile,desktop',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync(scope);
+      expect(parsed.success).toBe(true);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      for (const required of [
+        `"search_type":"${search_type}"`, '"page_url":"https://example.com/de/tool/"',
+        '"countries":["DEU","AUT"]', '"devices":["MOBILE","DESKTOP"]',
+        '2026-11-04', '2026-10-28', 'dimensions=[]', 'aggregation_type="auto"',
+        'data_state="final"', 'dimension="page", operator="equals"', 'filterLists',
+        'Omit query filtering', 'not measured zero', 'urls.inspect once',
+        '20 inspections/user/day', 'not proof of eligibility', 'cannot establish causation',
+        'Never call indexing.request',
+        'response_aggregation_type="byPage" in both responses',
+        'withhold absolute and percentage differences',
+      ]) expect(guidance).toContain(required);
+      expect(guidance).not.toContain('Add query contains');
+      if (search_type !== 'webMultimodal') expect(guidance).toContain('average position is unavailable');
+      for (const queryScope of [{ query: 'Technical SEO' }, { query_contains: 'SEO' }]) {
+        await expect(prompt.handler({ ...parsed.data!, ...queryScope })).rejects.toThrow('unavailable');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('offers a property-bounded batch index review without requesting Google or hiding errors', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { type: string; text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    expect(prompts['gsc-index-batch-review']).toBeDefined();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const site_url = 'sc-domain:example.com';
+    const inspection_urls = [
+      'https://example.com/en/',
+      'https://blog.example.com/de/',
+    ];
+    try {
+      const result = await prompts['gsc-index-batch-review'].handler({ site_url, inspection_urls });
+      const guidance = result.messages[0].content.text;
+      expect(guidance).toContain(JSON.stringify({ site_url, inspection_urls }));
+      expect(guidance).toContain('urls.inspect_many');
+      expect(guidance).toContain('20');
+      expect(guidance).toContain('per-URL');
+      expect(guidance).toContain('no remaining-budget counter');
+      expect(guidance).toContain('reserves initial units for the whole batch');
+      expect(guidance).toContain('Do not split or retry a refused batch');
+      expect(guidance).toContain('does not expose precise retry-unit consumption');
+      expect(guidance).not.toContain('confirm the remaining per-user URL Inspection safety budget');
+      expect(guidance).not.toContain('actual inspection quota consumption');
+      expect(guidance).toContain('index_status_counts');
+      expect(guidance).toContain('unknown');
+      expect(guidance).toContain('not_indexed');
+      expect(guidance).toContain('not a live URL test');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      await expect(prompts['gsc-index-batch-review'].handler({
+        site_url,
+        inspection_urls: ['https://example.com/en/', 'https://unrelated.test/'],
+      })).rejects.toThrow();
+      await expect(prompts['gsc-index-batch-review'].handler({
+        site_url,
+        inspection_urls: [inspection_urls[0], inspection_urls[0]],
+      })).rejects.toThrow();
+      await expect(prompts['gsc-index-batch-review'].handler({
+        site_url,
+        inspection_urls: [inspection_urls[0]],
+      })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides first-use property readiness without provider calls or silently selecting a site', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-property-readiness-review'];
+    expect(prompt).toBeDefined();
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync({})).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com' })).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({ site_url: 'javascript:alert(1)' })).success).toBe(false);
+      for (const args of [{}, { site_url: 'sc-domain:example.com' }]) {
+        const guidance = (await prompt.handler(args)).messages[0].content.text;
+        expect(guidance).toContain('server.capabilities');
+        expect(guidance).toContain('provider_auth_live_verified');
+        expect(guidance).toContain('sites.list');
+        expect(guidance).toContain('sites.get');
+        expect(guidance).toContain('result_page.has_more');
+        expect(guidance).toContain('result_page.next_start_row');
+        expect(guidance).toContain('at most three pages');
+        expect(guidance).toContain('not verified by this bounded scan');
+        expect(guidance).toContain('permissionLevel');
+        expect(guidance).toContain('Do not silently select');
+        expect(guidance).toContain('Never call sites.add');
+        expect(guidance).toContain(JSON.stringify({ site_url: args.site_url ?? null }));
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('offers a quota-bounded sitemap health review without Google requests or indexing claims', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-sitemap-health-review'];
+    expect(prompt).toBeDefined();
+
+    const args = {
+      site_url: 'sc-domain:example.com',
+      sitemap_index: 'https://sitemaps.example.net/site-index.xml',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({
+        ...args,
+        sitemap_index: 'javascript:alert(1)',
+      })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain(JSON.stringify(args));
+      expect(guidance).toContain('sitemaps.list');
+      expect(guidance).toContain('sitemaps.get');
+      expect(guidance).toContain('result_page.next_start_row');
+      expect(guidance).toContain('lastDownloaded');
+      expect(guidance).toContain('isPending');
+      expect(guidance).toContain('not page indexing');
+      expect(guidance).toContain('cross-site');
+      expect(guidance).toContain('Never call sitemaps.submit');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a direct single-sitemap health check without bulk listing or provider calls', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts['gsc-sitemap-health-review'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      sitemap_url: 'https://sitemap-host.example.net/blog.xml',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({
+        ...args,
+        sitemap_url: 'javascript:alert(1)',
+      })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain(JSON.stringify(args));
+      expect(guidance).toContain('sitemaps.get');
+      expect(guidance).toContain('feedpath');
+      expect(guidance).not.toContain('sitemaps.list');
+      expect(guidance).toContain('cross-site');
+      expect(guidance).toContain('lastDownloaded');
+      expect(guidance).toContain('Never call sitemaps.submit');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides a bounded read-only Search Appearance comparison using discovered types', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, string>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-search-appearance-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: '2026-11-10',
+      search_type: 'web',
+      country: 'deu',
+      device: 'mobile',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      expect((await prompt.argsSchema.safeParseAsync(args)).success).toBe(true);
+      expect((await prompt.argsSchema.safeParseAsync({
+        ...args,
+        site_url: 'javascript:alert(1)',
+      })).success).toBe(false);
+      const guidance = (await prompt.handler(args)).messages[0].content.text;
+      expect(guidance).toContain('sc-domain:example.com');
+      expect(guidance).toContain('searchAppearance');
+      expect(guidance).toContain('only grouping dimension');
+      expect(guidance).toContain('two adjacent');
+      expect(guidance).toContain('exact returned');
+      expect(guidance).toContain('final');
+      expect(guidance).toContain('DEU');
+      expect(guidance).toContain('MOBILE');
+      expect(guidance).toContain('not a complete');
+      expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps one-window-only Search Appearance types as unconfirmed diagnostic candidates', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler({ site_url: 'sc-domain:example.com', end_date: '2026-11-10' })).messages[0].content.text;
+      expect(guidance).toContain('baseline-only');
+      expect(guidance).toContain('latest-only');
+      expect(guidance).toContain('not measured zero');
+      expect(guidance).toContain('not confirmed gained or lost');
+      expect(guidance).toContain('only exact provider-returned appearance types');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('anchors Search Appearance comparisons to finalized, explicit Pacific weeks', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const today = getSearchConsoleCalendarDate();
+    const dayOffset = (days: number): string => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 10);
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await prompt.handler({ site_url: 'sc-domain:example.com' })).messages[0].content.text;
+      expect(guidance).toContain('omit the page filter');
+      expect(guidance).not.toContain('page contains page_contains');
+      expect(guidance).toContain('omit dimension_filter_groups entirely');
+      expect(guidance).toContain(`"end_date":"${dayOffset(-3)}"`);
+      expect(guidance).toContain(`"start_date_a":"${dayOffset(-9)}"`);
+      expect(guidance).toContain(`"end_date_a":"${dayOffset(-3)}"`);
+      expect(guidance).toContain(`"start_date_b":"${dayOffset(-16)}"`);
+      expect(guidance).toContain(`"end_date_b":"${dayOffset(-10)}"`);
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', end_date: today }))
+        .rejects.toThrow('require finalized Search Console dates');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves multi-market scopes in Search Appearance discovery and observed-type drilldown', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        search_type: 'web',
+        countries: 'deu,usa',
+        devices: '["desktop","mobile"]',
+      });
+      expect(parsed.success).toBe(true);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('omit the page filter');
+      expect(guidance).not.toContain('page contains page_contains');
+      expect(guidance).toContain('"countries":["DEU","USA"]');
+      expect(guidance).toContain('"devices":["DESKTOP","MOBILE"]');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('same');
+      expect(guidance).toContain('observed');
+      expect(guidance).toContain('not separate');
+      await expect(prompt.handler({
+        ...parsed.data!, country: 'deu',
+      })).rejects.toThrow('Supply either country or countries');
+      await expect(prompt.handler({
+        ...parsed.data!, device: 'mobile',
+      })).rejects.toThrow('Supply either device or devices');
+      await expect(prompt.handler({
+        ...parsed.data!, countries: ['DEU', 'DEU'],
+      })).rejects.toThrow('Country list cannot contain duplicates');
+      expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', countries: 'DEU,USA,FRA,GBR,ESP,ITA,NLD,CAN,AUS,JPN,SWE' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps URL-section and query-topic filters in Search Appearance discovery and drilldown', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const scope of [{ country: 'deu', device: 'mobile' }, { countries: 'deu,usa', devices: 'desktop,mobile' }]) {
+        const parsed = await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', end_date: '2026-11-10',
+          page_contains: '/guides/', query_contains: 'seo audit', ...scope,
+        });
+        expect(parsed.success).toBe(true);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain('"page_contains":"/guides/"');
+        expect(guidance).toContain('"query_contains":"seo audit"');
+        expect(guidance).toContain('page contains');
+        expect(guidance).toContain('query contains');
+        expect(guidance).toContain('same page and query filters');
+      }
+      expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', query_contains: '  ' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves an exact case-sensitive query in Search Appearance discovery and follow-ups', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const scope of [{ country: 'deu', device: 'mobile' }, { countries: 'deu,usa', devices: 'desktop,mobile' }]) {
+        const parsed = await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'web',
+          page_contains: '/guides/', query: 'Technical SEO', ...scope,
+        });
+        expect(parsed.success).toBe(true);
+        expect(parsed.data?.query).toBe('Technical SEO');
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain('"query":"Technical SEO"');
+        expect(guidance).toContain('"query_contains":null');
+        expect(guidance).toContain('query equals the exact query (case-sensitive)');
+        expect(guidance).toContain('dimensions=["searchAppearance"]');
+        expect(guidance).toContain('dimensions=["page"]');
+        expect(guidance).toContain('same page and query filters');
+        expect(guidance).not.toContain('query contains query_contains');
+        await expect(prompt.handler({ ...parsed.data!, query_contains: 'seo' })).rejects.toThrow('Supply either query or query_contains');
+      }
+      const exactPage = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com', page_url: 'https://example.com/guides/seo', query: 'Technical SEO',
+      });
+      expect(exactPage.success).toBe(true);
+      const guidance = (await prompt.handler(exactPage.data!)).messages[0].content.text;
+      expect(guidance).toContain('page equals page_url (case-sensitive)');
+      expect(guidance).toContain('Skip the optional drilldown');
+      expect(guidance).not.toContain('dimensions=["query"]');
+      expect(guidance).not.toContain('dimensions=["page"]');
+      expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', query: '  ' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('isolates Search Appearance types and their query follow-up to one authorized exact page', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com', page_url: 'https://example.com/guides/seo',
+        query_contains: 'seo', countries: 'deu,usa', devices: 'mobile,desktop',
+      });
+      expect(parsed.success).toBe(true);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/guides/seo"');
+      expect(guidance).toContain('page equals page_url');
+      expect(guidance).toContain('dimensions=["searchAppearance"]');
+      expect(guidance).toContain('dimensions=["query"]');
+      expect(guidance).toContain('searchAppearance equals');
+      expect(guidance).toContain('"countries":["DEU","USA"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('filterLists');
+      await expect(prompt.handler({ ...parsed.data!, page_contains: '/guides/' }))
+        .rejects.toThrow('Supply either page_contains or page_url');
+      await expect(prompt.handler({ ...parsed.data!, page_url: 'https://other.test/guides/seo' }))
+        .rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('rejects future reporting dates in guided client, brand, and visual prompts without Google calls', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredPrompts;
+    const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const name of ['gsc-brand-traffic-review', 'gsc-visual-search-review', 'gsc-weekly-client-report']) {
+        const prompt = prompts[name];
+        expect(prompt, name).toBeDefined();
+        const parsed = await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', end_date: futureDate,
+        });
+        expect(parsed.success, name).toBe(true);
+        await expect(prompt.handler(parsed.data!)).rejects.toThrow('end_date must be today or earlier');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('pins branded and visual search reviews to explicit finalized Pacific weeks', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const nonfinalDate = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const name of ['gsc-brand-traffic-review', 'gsc-visual-search-review']) {
+        const prompt = prompts[name];
+        const result = await prompt.handler({ site_url: 'sc-domain:example.com', end_date: '2026-11-10' });
+        const guidance = result.messages[0].content.text;
+        for (const window of [
+          '"start_date_a":"2026-11-04"', '"end_date_a":"2026-11-10"',
+          '"start_date_b":"2026-10-28"', '"end_date_b":"2026-11-03"',
+        ]) {
+          expect(guidance, name).toContain(window);
+        }
+        await expect(prompt.handler({
+          site_url: 'sc-domain:example.com', end_date: nonfinalDate,
+        })).rejects.toThrow(/finalized/i);
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('requires two complete branded-classification weeks after Google history begins', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts['gsc-brand-traffic-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      await expect(prompt.handler({
+        site_url: 'sc-domain:example.com', end_date: '2026-03-05',
+      })).rejects.toThrow(/brandedClassification.*2026-02-21/);
+      const firstComplete = await prompt.handler({
+        site_url: 'sc-domain:example.com', end_date: '2026-03-06',
+      });
+      const guidance = firstComplete.messages[0].content.text;
+      expect(guidance).toContain('"start_date_b":"2026-02-21"');
+      expect(guidance).toContain('"end_date_a":"2026-03-06"');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('accepts protocol string arguments for list-valued MCP prompts', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: {
+          safeParseAsync: (value: unknown) => Promise<{
+            success: boolean;
+            data?: Record<string, unknown>;
+          }>;
+        };
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+
+    const cases = [
+      {
+        name: 'gsc-index-batch-review',
+        args: {
+          site_url: 'sc-domain:example.com',
+          inspection_urls: 'https://example.com/en/\nhttps://blog.example.com/de/',
+        },
+        includes: 'urls.inspect_many',
+      },
+      {
+        name: 'gsc-brand-traffic-review',
+        args: {
+          site_url: 'sc-domain:example.com',
+          countries: 'deu, usa',
+          devices: 'mobile,desktop',
+        },
+        includes: '"countries":["DEU","USA"]',
+      },
+      {
+        name: 'gsc-visual-search-review',
+        args: {
+          site_url: 'sc-domain:example.com',
+          countries: 'deu, usa',
+          devices: 'mobile,desktop',
+        },
+        includes: '"devices":["MOBILE","DESKTOP"]',
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const { name, args, includes } of cases) {
+        // MCP prompts/get transmits every argument as a string. Test the SDK
+        // schema boundary, not only the already-parsed callback directly.
+        const parsed = await prompts[name].argsSchema.safeParseAsync(args);
+        expect(parsed.success, `${name} should accept wire-format strings`).toBe(true);
+        if (!parsed.success || !parsed.data) continue;
+        const result = await prompts[name].handler(parsed.data);
+        expect(result.messages[0].content.text).toContain(includes);
+      }
+      const batchSchema = prompts['gsc-index-batch-review'].argsSchema;
+      const site_url = 'sc-domain:example.com';
+      expect((await batchSchema.safeParseAsync({
+        site_url,
+        inspection_urls: '["https://example.com/a/","https://example.com/b/"]',
+      })).success).toBe(true);
+      expect((await batchSchema.safeParseAsync({
+        site_url,
+        inspection_urls: ['https://example.com/a/', 'https://example.com/b/'],
+      })).success).toBe(true);
+      expect((await batchSchema.safeParseAsync({
+        site_url,
+        inspection_urls: 'https://example.com/a/\nhttps://example.com/a/',
+      })).success).toBe(false);
+      expect((await prompts['gsc-brand-traffic-review'].argsSchema.safeParseAsync({
+        site_url,
+        countries: 'DEU,NOT_A_COUNTRY',
+      })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }
@@ -190,6 +2424,164 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('preserves multi-country and device scope in guided weekly client reporting', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: {
+          safeParseAsync: (input: unknown) => Promise<{
+            success: boolean;
+            data?: Record<string, unknown>;
+          }>;
+        };
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const weekly = prompts['gsc-weekly-client-report'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await weekly.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        end_date: '2026-11-10',
+        search_type: 'web',
+        page_contains: '/de/',
+        countries: 'DEU,AUT',
+        devices: '["mobile","desktop"]',
+      });
+      expect(parsed.success).toBe(true);
+      expect(parsed.data?.countries).toEqual(['DEU', 'AUT']);
+      expect(parsed.data?.devices).toEqual(['mobile', 'desktop']);
+
+      const response = await weekly.handler(parsed.data!);
+      const guidance = response.messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","AUT"]');
+      expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(guidance).toContain('reports.weekly_digest');
+      expect(guidance).toContain('Google-side filterLists');
+      expect(guidance).toContain('analytics.compare with identical dimension_filter_groups');
+      expect(guidance).toContain('query/page keys observed in both periods');
+      expect(guidance).toContain('two Search Analytics requests');
+      expect(guidance).toContain('not property-wide');
+      expect(guidance).toContain('Never email');
+      await expect(weekly.handler({
+        site_url: 'sc-domain:example.com',
+        country: 'DEU',
+        countries: ['AUT'],
+      })).rejects.toThrow('country or countries');
+      await expect(weekly.handler({
+        site_url: 'sc-domain:example.com',
+        device: 'mobile',
+        devices: ['desktop'],
+      })).rejects.toThrow('device or devices');
+      await expect(weekly.handler({
+        site_url: 'sc-domain:example.com',
+        countries: ['deu', 'DEU'],
+      })).rejects.toThrow('duplicates');
+      expect((await weekly.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        countries: 'DEU,AUT,CHE,SVN,HRV,ITA,FRA,ESP,PRT,NLD,GBR',
+      })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('omits absent Google-side filters in unscoped and list-only weekly client reports', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const weekly = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-weekly-client-report'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const unscoped = (await weekly.handler({
+        site_url: 'sc-domain:example.com', search_type: 'web',
+      })).messages[0].content.text;
+      expect(unscoped).toContain('omit dimension_filter_groups entirely in both periods');
+
+      const listOnly = (await weekly.handler({
+        site_url: 'sc-domain:example.com', search_type: 'web',
+        countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+      })).messages[0].content.text;
+      expect(listOnly).toContain('omit absent page and query filters');
+      expect(listOnly).toContain('Google-side filterLists');
+      expect(listOnly).toContain('identical dimension_filter_groups');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides exact-page weekly client reporting without broadening to sibling URLs', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const weekly = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-weekly-client-report'];
+    const pageUrl = 'https://example.com/de/pricing/';
+    const parsed = await weekly.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com', page_url: pageUrl, query_contains: 'technical seo',
+      countries: 'DEU,AUT', devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.page_url).toBe(pageUrl);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await weekly.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"page_url":"https://example.com/de/pricing/"');
+      expect(guidance).toContain('page equals');
+      expect(guidance).toContain('reports.weekly_digest');
+      expect(guidance).toContain('analytics.compare');
+      expect(guidance).toContain('case-sensitive');
+      expect(guidance).not.toContain('page contains the exact page_url');
+      await expect(weekly.handler({ site_url: 'sc-domain:example.com', page_url: 'https://other.test/de/' }))
+        .rejects.toThrow('must belong to the site_url');
+      await expect(weekly.handler({ site_url: 'sc-domain:example.com', page_url: pageUrl, page_contains: '/de/' }))
+        .rejects.toThrow('page_contains or page_url');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('guides exact-query weekly client reporting without broadening to topic matches', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const weekly = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-weekly-client-report'];
+    const parsed = await weekly.argsSchema.safeParseAsync({
+      site_url: 'sc-domain:example.com', query: 'Technical SEO',
+      page_url: 'https://example.com/de/pricing/', countries: 'DEU,AUT', devices: 'mobile,desktop',
+    });
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.query).toBe('Technical SEO');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const guidance = (await weekly.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"query":"Technical SEO"');
+      expect(guidance).toContain('query equals the exact query (case-sensitive)');
+      expect(guidance).toContain('analytics.compare');
+      expect(guidance).toContain('analytics.query');
+      expect(guidance).toContain('never replace with query_contains');
+      await expect(weekly.handler({ site_url: 'sc-domain:example.com', query: 'Technical SEO', query_contains: 'SEO' }))
+        .rejects.toThrow('query or query_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('offers a native brand-segmentation review prompt without provider requests', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
@@ -202,6 +2594,11 @@ describe('Worker orchestration', () => {
       }>;
     })._registeredPrompts;
     expect(prompts['gsc-brand-traffic-review']).toBeDefined();
+    const brandSchema = (prompts['gsc-brand-traffic-review'] as unknown as {
+      argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+    }).argsSchema;
+    expect((await brandSchema.safeParseAsync({ site_url: 'sc-domain:example.com', page_contains: '/de/' })).success).toBe(true);
+    expect((await brandSchema.safeParseAsync({ site_url: 'sc-domain:example.com', page_contains: 'x'.repeat(121) })).success).toBe(false);
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
@@ -209,6 +2606,7 @@ describe('Worker orchestration', () => {
         site_url: 'sc-domain:example.com',
         end_date: '2026-11-10',
         search_type: 'image',
+        page_contains: '/de/',
         countries: ['deu', 'aut'],
         devices: ['mobile', 'desktop'],
       });
@@ -224,12 +2622,80 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('AUT');
       expect(guidance).toContain('MOBILE');
       expect(guidance).toContain('DESKTOP');
+      expect(guidance).toContain('"page_contains":"/de/"');
+      expect(guidance).toContain('page contains the exact page_contains');
+      expect(guidance).toContain('same URL-section');
       expect(guidance).toContain('identical regional and device');
       expect(guidance).toContain('Never call indexing.request');
       expect(fetchSpy).not.toHaveBeenCalled();
       await expect(prompts['gsc-brand-traffic-review'].handler({
         site_url: 'https://example.com/?bad=1',
       })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps native branded comparisons unfiltered when no optional scope is supplied', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-brand-traffic-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const base = { site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'web' };
+      const unscoped = (await prompt.handler(base)).messages[0].content.text;
+      expect(unscoped).toContain('omit dimension_filter_groups entirely');
+      expect(unscoped).toContain('unfiltered property scope');
+      expect(unscoped).not.toContain('same URL-section');
+      expect(unscoped).not.toContain('page contains the exact page_contains');
+
+      const countryOnly = (await prompt.handler({ ...base, countries: ['deu'] })).messages[0].content.text;
+      expect(countryOnly).toContain('filterLists');
+      expect(countryOnly).toContain('omit the page filter');
+      expect(countryOnly).not.toContain('page contains the exact page_contains');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps native branded comparisons on one authorized exact page without sibling URL leakage', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (value: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, unknown>) => Promise<{
+          messages: Array<{ content: { text: string } }>;
+        }>;
+      }>;
+    })._registeredPrompts;
+    const prompt = prompts['gsc-brand-traffic-review'];
+    const page_url = 'https://example.com/en/brand';
+    expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com', page_url })).success).toBe(true);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const result = await prompt.handler({
+        site_url: 'sc-domain:example.com', end_date: '2026-11-10', page_url,
+        countries: ['deu', 'aut'], devices: ['mobile', 'desktop'],
+      });
+      const guidance = result.messages[0].content.text;
+      expect(guidance).toContain(`"page_url":"${page_url}"`);
+      expect(guidance).toContain('page equals page_url (case-sensitive)');
+      expect(guidance).not.toContain('page contains the exact page_contains');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).toContain('DEU');
+      expect(guidance).toContain('AUT');
+      expect(guidance).toContain('MOBILE');
+      expect(guidance).toContain('DESKTOP');
+      expect(guidance).toContain('brandedClassification');
+      expect(guidance).toContain('Do not use a query filter');
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url, page_contains: '/en/' })).rejects.toThrow();
+      await expect(prompt.handler({ site_url: 'https://example.com/blog/', page_url })).rejects.toThrow();
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url: 'https://another.example.net/page' })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }
@@ -268,8 +2734,56 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('dimensions=[]');
       expect(guidance).toContain('filterLists');
       expect(guidance).toContain('text query');
+      const longerWindow = guidance.split('\n').find((line) => line.includes('insights.content_decay'));
+      expect(longerWindow).toContain('compare_days=28');
+      expect(longerWindow).toContain('end_date=end_date_a');
+      expect(longerWindow).toContain('page_contains');
+      expect(longerWindow).toContain('countries/devices');
+      expect(longerWindow).toContain('without query_contains');
+      expect(longerWindow).toContain('optional');
       expect(guidance).toContain('not measured zero');
       expect(guidance).toContain('Never call indexing.request');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps visual-search comparisons scoped to one authorized exact page', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-visual-search-review'];
+    const page_url = 'https://example.com/de/tools/redirect-checker';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com', end_date: '2026-11-10', page_url,
+        countries: 'deu,aut', devices: 'mobile,desktop',
+      });
+      expect(parsed.success).toBe(true);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('\"page_url\":\"https://example.com/de/tools/redirect-checker\"');
+      expect(guidance).toContain('page equals the exact page_url');
+      expect(guidance).not.toContain('page contains the exact page_contains');
+      expect(guidance).toContain('webMultimodal');
+      expect(guidance).toContain('analytics.compare');
+      expect(guidance).toContain('DEU');
+      expect(guidance).toContain('DESKTOP');
+      const longerWindow = guidance.split('\n').find((line) => line.includes('insights.content_decay'));
+      expect(longerWindow).toContain('compare_days=28');
+      expect(longerWindow).toContain('page_url');
+      expect(longerWindow).toContain('never broaden');
+      expect(longerWindow).toContain('countries/devices');
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url, page_contains: '/de/' }))
+        .rejects.toThrow(/either page_contains or page_url/);
+      await expect(prompt.handler({ site_url: 'sc-domain:example.com', page_url: 'https://other.example.net/de/' }))
+        .rejects.toThrow();
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -320,13 +2834,129 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('preserves combined country/device scopes in guided quick-win discovery without provider calls', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-quick-win-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const parsed = await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-10-01',
+        end_date: '2026-10-28',
+        page_contains: '/de/',
+        query_contains: 'technical seo',
+        countries: 'deu,usa',
+        devices: '["desktop","mobile"]',
+      });
+      expect(parsed.success).toBe(true);
+      const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+      expect(guidance).toContain('"countries":["DEU","USA"]');
+      expect(guidance).toContain('"devices":["DESKTOP","MOBILE"]');
+      expect(guidance).toContain('insights.quick_wins once');
+      expect(guidance).toContain('analytics.query');
+      expect(guidance).toContain('filterLists');
+      expect(guidance).not.toContain('Do not call insights.quick_wins');
+      expect(guidance).toContain('not separately measured');
+      await expect(prompt.handler({ ...parsed.data!, country: 'DEU' }))
+        .rejects.toThrow('Supply either country or countries');
+      await expect(prompt.handler({ ...parsed.data!, device: 'mobile' }))
+        .rejects.toThrow('Supply either device or devices');
+      await expect(prompt.handler({ ...parsed.data!, countries: ['DEU', 'DEU'] }))
+        .rejects.toThrow('Country list cannot contain duplicates');
+      expect((await prompt.argsSchema.safeParseAsync({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-10-01', end_date: '2026-10-28',
+        countries: 'DEU,USA,FRA,GBR,ESP,ITA,NLD,CAN,AUS,JPN,SWE',
+      })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves query topic and URL-section scope in guided quick-win follow-ups', async () => {
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
+    );
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-quick-win-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const base = {
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-10-01',
+        end_date: '2026-10-28',
+        search_type: 'web',
+        query_contains: 'technical seo',
+        page_contains: '/de/',
+      };
+      for (const scope of [
+        { country: 'DEU', device: 'mobile' },
+        { countries: ['DEU', 'USA'], devices: ['desktop', 'mobile'] },
+      ]) {
+        const guidance = (await prompt.handler({ ...base, ...scope })).messages[0].content.text;
+        expect(guidance).toContain('insights.page_queries');
+        expect(guidance).toContain('same query_contains topic');
+        expect(guidance).toContain('insights.query_pages');
+        expect(guidance).toContain('same page_contains URL-section');
+        expect(guidance).toContain('exact observed query');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves an exact quick-win query in guided follow-ups without provider calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, { handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }> }>;
+    })._registeredPrompts['gsc-quick-win-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const base = { site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28', search_type: 'web', query: 'Technical SEO' };
+      const scoped = (await prompt.handler({ ...base, page_contains: '/de/', countries: ['DEU', 'AUT'] })).messages[0].content.text;
+      expect(scoped).toContain('"query":"Technical SEO"');
+      expect(scoped).toContain('same exact case-sensitive query');
+      expect(scoped).toContain('same page_contains URL-section');
+      expect(scoped).toContain('original country/device arrays');
+      expect(scoped).toContain('insights.cannibalization');
+      expect(scoped).toContain('instead of insights.query_pages, not both');
+      expect(scoped).toContain('observed impression shares');
+      expect(scoped).toContain('not proof of harmful cannibalization');
+      expect(scoped).toContain('default min_impressions and min_page_percentage');
+      const single = (await prompt.handler({ ...base, search_type: 'image', country: 'DEU', device: 'mobile' })).messages[0].content.text;
+      expect(single).toContain('insights.cannibalization');
+      expect(single).toContain('"search_type":"image"');
+      expect(single).toContain('"country":"DEU"');
+      expect(single).toContain('"device":"mobile"');
+      const pair = (await prompt.handler({ ...base, page_url: 'https://example.com/de/guide' })).messages[0].content.text;
+      expect(pair).toContain('skip redundant drilldown');
+      expect(pair).not.toContain('insights.cannibalization');
+      await expect(prompt.handler({ ...base, query_contains: 'seo' })).rejects.toThrow('not both');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides a scoped query/page overlap review without asserting cannibalization or making provider calls', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
     );
     const prompts = (server as unknown as {
       _registeredPrompts: Record<string, {
-        handler: (args: Record<string, string>) => Promise<{
+        handler: (args: Record<string, string | string[]>) => Promise<{
           messages: Array<{ content: { type: string; text: string } }>;
         }>;
       }>;
@@ -353,11 +2983,79 @@ describe('Worker orchestration', () => {
       }
       expect(guidance).toContain('not proof');
       expect(guidance).toContain('not property-wide');
+      expect(guidance).toContain('pass the same page_contains URL-section filter');
       expect(guidance).toContain('Never request indexing');
+      const combined = await prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-10-01',
+        end_date: '2026-10-28',
+        search_type: 'web',
+        countries: ['DEU', 'AUT'],
+        devices: ['mobile', 'desktop'],
+      });
+      const combinedGuidance = combined.messages[0].content.text;
+      expect(combinedGuidance).toContain('"countries":["DEU","AUT"]');
+      expect(combinedGuidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(combinedGuidance).toContain('insights.cannibalization');
+      expect(combinedGuidance).toContain('insights.query_pages');
+      expect(combinedGuidance).toContain('combined');
+      expect(combinedGuidance).toContain('same');
+      const exact = await prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        query: 'Technical SEO', page_contains: '/de/', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+      });
+      expect(exact.messages[0].content.text).toContain('"query":"Technical SEO"');
+      expect(exact.messages[0].content.text).toContain('case-sensitive');
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        query: 'Technical SEO', query_contains: 'seo',
+      })).rejects.toThrow(/query or query_contains/);
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        country: 'DEU', countries: ['AUT'],
+      })).rejects.toThrow(/country or countries/);
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        device: 'mobile', devices: ['desktop'],
+      })).rejects.toThrow(/device or devices/);
       expect(fetchSpy).not.toHaveBeenCalled();
       await expect(prompts['gsc-query-overlap-review'].handler({
         site_url: 'sc-domain:example.com', start_date: '2026-10-28', end_date: '2026-10-01',
       })).rejects.toThrow();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('exposes the registered read-only prompt catalog through capabilities without provider calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const mode of ['readonly', 'readwrite'] as const) {
+        const server = await createGscMcpServer(
+          { GSC_ACCESS_MODE: mode } as unknown as Env,
+        );
+        const internals = server as unknown as {
+          _registeredPrompts: Record<string, unknown>;
+          _registeredTools: Record<string, {
+            handler: (args: Record<string, never>) => Promise<{
+              structuredContent: {
+                prompts: Array<{ name: string; description: string }>;
+                prompts_note: string;
+              };
+            }>;
+          }>;
+        };
+        const capabilities = await internals._registeredTools['server.capabilities'].handler({});
+        const catalog = capabilities.structuredContent.prompts;
+        expect(catalog.map((prompt) => prompt.name).sort()).toEqual(
+          Object.keys(internals._registeredPrompts).sort(),
+        );
+        expect(new Set(catalog.map((prompt) => prompt.name)).size).toBe(catalog.length);
+        expect(catalog.every((prompt) => prompt.description.trim().length > 10)).toBe(true);
+        expect(capabilities.structuredContent.prompts_note).toContain('prompts/list');
+        expect(capabilities.structuredContent.prompts_note).toContain('client');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }
@@ -738,6 +3436,54 @@ describe('Worker orchestration', () => {
       expect(empty.structuredContent.result_page).toMatchObject({
         has_more: false, total_count: 0, byte_limit_reached: false,
       });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('rejects oversized single-sitemap MCP payloads without losing normal sitemap details', async () => {
+    const server = await createGscMcpServer(
+      {
+        GSC_ACCESS_MODE: 'readonly',
+        TOOL_RATE_LIMITER: {
+          idFromName: (name: string) => name,
+          get: () => ({ take: async () => ({ allowed: true }) }),
+        },
+      } as unknown as Env,
+      { google_id: 'sitemap-detail-user', email: 'sitemap-detail@example.test' },
+      { getAccessToken: async () => 'access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          isError?: boolean;
+          content: Array<{ text: string }>;
+          structuredContent?: { sitemap: { path: string; errors?: string } };
+        }>;
+      }>;
+    })._registeredTools['sitemaps.get'].handler;
+    const originalFetch = globalThis.fetch;
+    const input = {
+      site_url: 'sc-domain:example.com',
+      feedpath: 'https://example.com/sitemap.xml',
+    };
+    try {
+      globalThis.fetch = async () => response({ path: input.feedpath, errors: '3' });
+      const normal = await handler(input);
+      expect(normal.isError).not.toBe(true);
+      expect(normal.structuredContent?.sitemap).toMatchObject({ path: input.feedpath, errors: '3' });
+
+      globalThis.fetch = async () => response({
+        path: input.feedpath,
+        contents: Array.from({ length: 1200 }, (_, i) => ({
+          type: `web-${i}-${'x'.repeat(50)}`,
+          submitted: '1',
+        })),
+      });
+      const oversized = await handler(input);
+      expect(oversized.isError).toBe(true);
+      expect(oversized.content[0].text).toContain('exceeds the response byte limit');
+      expect(new TextEncoder().encode(oversized.content[0].text).byteLength).toBeLessThan(1_000);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1362,6 +4108,44 @@ describe('Worker orchestration', () => {
     }
     expect(limiterIdFromName).not.toHaveBeenCalled();
     expect(getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects raw exact-page URL normalization in direct tools and inspection prompts', async () => {
+    const server = await createGscMcpServer(workerEnv, {
+      google_id: 'raw-url-schema-user',
+      email: 'raw-url-schema@example.test',
+    });
+    const registered = server as unknown as {
+      _registeredTools: Record<string, { inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean }> } }>;
+      _registeredPrompts: Record<string, { argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean }> } }>;
+    };
+    const site_url = 'sc-domain:example.com';
+    const valid = 'https://example.com/a%20b';
+    for (const raw of [
+      ' https://example.com/a',
+      'https://example.com/a ',
+      'https://example.com/a\t',
+      'https://example.com\\a',
+    ]) {
+      expect((await registered._registeredTools['urls.inspect_many'].inputSchema.safeParseAsync({
+        site_url, inspection_urls: [raw],
+      })).success, `batch tool accepted ${JSON.stringify(raw)}`).toBe(false);
+      expect((await registered._registeredTools['insights.page_queries'].inputSchema.safeParseAsync({
+        site_url, page_url: raw, start_date: '2026-09-01', end_date: '2026-09-07',
+      })).success, `exact-page query tool accepted ${JSON.stringify(raw)}`).toBe(false);
+      expect((await registered._registeredPrompts['gsc-index-status-triage'].argsSchema.safeParseAsync({
+        site_url, inspection_url: raw,
+      })).success, `single inspection prompt accepted ${JSON.stringify(raw)}`).toBe(false);
+      expect((await registered._registeredPrompts['gsc-index-batch-review'].argsSchema.safeParseAsync({
+        site_url, inspection_urls: [raw, valid],
+      })).success, `batch inspection prompt accepted ${JSON.stringify(raw)}`).toBe(false);
+    }
+    expect((await registered._registeredPrompts['gsc-index-batch-review'].argsSchema.safeParseAsync({
+      site_url, inspection_urls: ` ${valid}\nhttps://example.com/other`,
+    })).success).toBe(false);
+    expect((await registered._registeredTools['urls.inspect_many'].inputSchema.safeParseAsync({
+      site_url, inspection_urls: [valid],
+    })).success).toBe(true);
   });
 
   it('rejects duplicate urls.inspect_many inputs before provider work', async () => {
@@ -2275,6 +5059,7 @@ describe('Worker orchestration', () => {
         end_date: '2026-08-31',
         search_type: 'web',
         queries: [{ query: 'seo audit', clicks: 7, impressions: 90, position: null }],
+        scope_note: expect.stringContaining('Missing average position is null, not zero; observed clicks and impressions are retained.'),
         data_state: 'all',
         preliminary_data_possible: true,
       });
@@ -2324,6 +5109,251 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('preserves combined country/device scope in exact page and query drilldowns', async () => {
+    await saveUser(workerEnv, 'combined-drilldown-user', 'combined-drilldown@example.test', 'combined-drilldown-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'combined-drilldown-user', email: 'combined-drilldown@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const tools = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    const input = {
+      site_url: 'sc-domain:example.com',
+      start_date: '2026-08-01',
+      end_date: '2026-08-31',
+      countries: ['deu', 'aut'],
+      devices: ['mobile', 'desktop'],
+    };
+    try {
+      globalThis.fetch = async (request: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(request);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'combined-drilldown-token', expires_in: 3600 });
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query') {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          const isQuery = (body.dimensions as string[])[0] === 'query';
+          return response({ rows: [{
+            keys: [isQuery ? 'seo tools' : 'https://example.com/tools/'],
+            clicks: 5, impressions: 90, ctr: 5 / 90, position: 8,
+          }] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      const pageResult = await tools['insights.page_queries'].handler({
+        ...input, page_url: 'https://example.com/tools/', query_contains: 'seo',
+      }) as { structuredContent: Record<string, unknown> };
+      const queryResult = await tools['insights.query_pages'].handler({
+        ...input, query: 'seo tools', page_contains: '/tools/',
+      }) as { structuredContent: Record<string, unknown> };
+      expect(requests).toHaveLength(2);
+      for (const [index, dimension, fixedDimension] of [
+        [0, 'query', 'page'], [1, 'page', 'query'],
+      ] as const) {
+        expect(requests[index]).toMatchObject({
+          dimensions: [dimension],
+          dimensionFilterGroups: [{
+            groupType: 'and',
+            filterLists: [
+              { dimension: 'country', expressions: ['DEU', 'AUT'] },
+              { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+            ],
+          }],
+        });
+        const filters = (requests[index].dimensionFilterGroups as Array<{ filters: Array<{ dimension: string }> }>)[0].filters;
+        expect(filters.map((filter) => filter.dimension)).toContain(fixedDimension);
+        expect(filters.map((filter) => filter.dimension)).not.toContain('country');
+        expect(filters.map((filter) => filter.dimension)).not.toContain('device');
+      }
+      for (const result of [pageResult, queryResult]) {
+        expect(result.structuredContent).toMatchObject({ countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] });
+        expect(String(result.structuredContent.scope_note)).toContain('combined');
+      }
+      expect(String(pageResult.structuredContent.scope_note)).toContain('Missing average position is null, not zero; observed clicks and impressions are retained.');
+      const conflicting = await tools['insights.query_pages'].handler({
+        ...input, query: 'seo tools', country: 'deu',
+      }) as { isError?: boolean };
+      expect(conflicting.isError).toBe(true);
+      expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('exposes observed concrete aggregation in paginated drilldown RPC results', async () => {
+    const scenarios = [
+      { mode: 'byPage', empty: false, expected: 'byPage' },
+      { mode: 'byProperty', empty: false, expected: 'byProperty' },
+      { mode: 'byNewsShowcasePanel', empty: false, expected: 'byNewsShowcasePanel' },
+      { mode: 'auto', empty: false, expected: undefined },
+      { mode: undefined, empty: false, expected: undefined },
+      { mode: 'byPage', empty: true, expected: undefined },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const [index, scenario] of scenarios.entries()) {
+        const user = `pagination-evidence-${index}`;
+        await saveUser(workerEnv, user, 'pagination@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          return response({
+            rows: scenario.empty ? [] : [{ keys: ['seo'], clicks: 4, impressions: 80, ctr: 0.05, position: 8 }],
+            responseAggregationType: scenario.mode,
+          });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: index + 1, method: 'tools/call',
+            params: {
+              name: 'insights.page_queries',
+              arguments: {
+                site_url: 'sc-domain:example.com', page_url: 'https://example.com/guide/',
+                start_date: '2026-08-01', end_date: '2026-08-31',
+              },
+            },
+          }),
+        }), workerEnv, {
+          props: { google_id: user, email: 'pagination@example.test' },
+        } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { pagination: Record<string, unknown> } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const pagination = envelope.result.structuredContent.pagination;
+        expect(pagination.rows_fetched).toBe(scenario.empty ? 0 : 1);
+        if (scenario.expected === undefined) {
+          expect(pagination).not.toHaveProperty('response_aggregation_type');
+        } else {
+          expect(pagination.response_aggregation_type).toBe(scenario.expected);
+        }
+        expect(requests).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('exposes direct page listing aggregation evidence without extra provider reads', async () => {
+    const scenarios = [
+      { mode: 'byPage', empty: false, expected: 'byPage' },
+      { mode: 'byProperty', empty: false, expected: 'byProperty' },
+      { mode: 'byNewsShowcasePanel', empty: false, expected: 'byNewsShowcasePanel' },
+      { mode: 'auto', empty: false, expected: undefined },
+      { mode: undefined, empty: false, expected: undefined },
+      { mode: 'byPage', empty: true, expected: undefined },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const [index, scenario] of scenarios.entries()) {
+        const user = `page-list-evidence-${index}`;
+        await saveUser(workerEnv, user, 'page-list@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          expect(JSON.parse(String(init?.body))).toMatchObject({ dimensions: ['page'], startRow: 7, rowLimit: 1 });
+          return response({
+            rows: scenario.empty ? [] : [{ keys: ['https://example.com/guide/'], clicks: 4, impressions: 80, ctr: 0.05 }],
+            responseAggregationType: scenario.mode,
+          });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: {
+            name: 'indexing.list_pages', arguments: {
+              site_url: 'sc-domain:example.com', start_date: '2026-08-01', end_date: '2026-08-31',
+              row_limit: 1, start_row: 7,
+            },
+          } }),
+        }), workerEnv, { props: { google_id: user, email: 'page-list@example.test' } } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { pages: unknown[]; result_page: { has_more: boolean; next_start_row?: number }; response_aggregation_type?: string } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const result = envelope.result.structuredContent;
+        expect(result.pages).toHaveLength(scenario.empty ? 0 : 1);
+        expect(result.result_page.has_more).toBe(!scenario.empty);
+        expect(result.result_page.next_start_row).toBe(scenario.empty ? undefined : 8);
+        if (scenario.expected === undefined) {
+          expect(result).not.toHaveProperty('response_aggregation_type');
+        } else {
+          expect(result.response_aggregation_type).toBe(scenario.expected);
+        }
+        expect(requests).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('reports exhausted provider offsets in direct analytics and page-list RPC results', async () => {
+    const originalFetch = globalThis.fetch;
+    const max = 2_147_483_647;
+    try {
+      for (const [index, name] of ['analytics.query', 'indexing.list_pages'].entries()) {
+        const user = `offset-exhausted-${index}`;
+        await saveUser(workerEnv, user, 'offset@example.test', 'test-refresh');
+        let requests = 0;
+        globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = requestUrl(input);
+          if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'test-access', expires_in: 3600 });
+          expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+          requests++;
+          expect(JSON.parse(String(init?.body))).toMatchObject({ dimensions: ['page'], startRow: max, rowLimit: 1 });
+          return response({ rows: [{ keys: ['https://example.com/guide/'], clicks: 4, impressions: 80, ctr: 0.05, position: 3 }] });
+        };
+        const rpcResponse = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call', params: {
+            name, arguments: {
+              site_url: 'sc-domain:example.com', start_date: '2026-08-01', end_date: '2026-08-31',
+              row_limit: 1, start_row: max,
+              ...(name === 'analytics.query' ? { dimensions: ['page'] } : {}),
+            },
+          } }),
+        }), workerEnv, { props: { google_id: user, email: 'offset@example.test' } } as unknown as ExecutionContext);
+        expect(rpcResponse.status).toBe(200);
+        const envelope = await readMcpJsonRpc(rpcResponse) as {
+          result: { isError?: boolean; structuredContent: { rows?: unknown[]; pages?: unknown[]; result_page?: Record<string, unknown> } };
+        };
+        expect(envelope.result.isError).not.toBe(true);
+        const result = envelope.result.structuredContent;
+        expect(result.rows ?? result.pages).toHaveLength(1);
+        const page = result.result_page ?? result;
+        expect(page).toMatchObject({ has_more: false, truncated: true, offset_exhausted: true });
+        expect(page).not.toHaveProperty('next_start_row');
+        expect(requests).toBe(1);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('scopes exact-page query drilldowns by topic at Google before source pagination', async () => {
     await saveUser(workerEnv, 'page-topic-user', 'page-topic@example.test', 'page-topic-refresh');
     const server = await createGscMcpServer(
@@ -2356,7 +5386,7 @@ describe('Worker orchestration', () => {
               clicks: 4,
               impressions: 80,
               ctr: 0.05,
-              position: 8,
+              ...(topicScoped ? {} : { position: 8 }),
             }],
           });
         }
@@ -2384,17 +5414,18 @@ describe('Worker orchestration', () => {
       expect(unfiltered.structuredContent).toMatchObject({
         query_contains: null,
         device: null,
-        queries: [{ query: 'brand name' }],
+        queries: [{ query: 'brand name', position: 8 }],
       });
       expect(scoped.structuredContent).toMatchObject({
         query_contains: 'seo',
         country: 'DEU',
         device: 'mobile',
-        queries: [{ query: 'seo audit' }],
+        queries: [{ query: 'seo audit', clicks: 4, impressions: 80, ctr: 0.05, position: null }],
       });
       expect(scoped.structuredContent.scope_note).toContain('not all queries');
       expect(scoped.structuredContent.scope_note).toContain('searcher country');
       expect(scoped.structuredContent.scope_note).toContain('device');
+      expect(scoped.structuredContent.scope_note).toContain('Missing average position is null, not zero; observed clicks and impressions are retained.');
       expect(requests).toHaveLength(2);
       expect(requests[0]).toMatchObject({
         dimensions: ['query'],
@@ -2413,6 +5444,24 @@ describe('Worker orchestration', () => {
             { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
           ],
         }],
+      });
+      const topicOnly = await tools['insights.page_queries'].handler({ ...input, query_contains: 'seo' }) as {
+        structuredContent: Record<string, unknown>;
+      };
+      expect(topicOnly.structuredContent).toMatchObject({
+        query_contains: 'seo',
+        country: null,
+        device: null,
+        queries: [{ query: 'seo audit', clicks: 4, impressions: 80, ctr: 0.05, position: null }],
+        scope_note: expect.stringContaining('Missing average position is null, not zero; observed clicks and impressions are retained.'),
+      });
+      expect(requests).toHaveLength(3);
+      expect(requests[2]).toMatchObject({
+        dimensions: ['query'],
+        dimensionFilterGroups: [{ filters: [
+          { dimension: 'page', operator: 'equals', expression: input.page_url },
+          { dimension: 'query', operator: 'contains', expression: 'seo' },
+        ] }],
       });
     } finally {
       globalThis.fetch = originalFetch;
@@ -2630,6 +5679,208 @@ describe('Worker orchestration', () => {
       const serializedDetail = JSON.stringify(detailEnvelope);
       expect(serializedDetail).toContain('"verification_state":"verified"');
       expect(serializedDetail).toContain('"owner":true');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('bounds single-property MCP RPC details without truncating normal results', async () => {
+    const googleId = 'site-detail-budget-user';
+    await saveUser(workerEnv, googleId, 'site-detail@example.test', 'fixture-refresh-token');
+    const siteUrl = 'sc-domain:example.com';
+    let detailCalls = 0;
+    let extra = 'normal';
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input, init) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'fixture-access-token', expires_in: 3600 });
+        }
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com') {
+          expect(init?.method ?? 'GET').toBe('GET');
+          detailCalls++;
+          return response({ siteUrl, permissionLevel: 'siteOwner', futureField: extra });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      const call = async (id: number) => {
+        const result = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+            params: { name: 'sites.get', arguments: { site_url: siteUrl } } }),
+        }), workerEnv, { props: { google_id: googleId, email: 'site-detail@example.test' } } as unknown as ExecutionContext);
+        expect(result.status).toBe(200);
+        return (await readMcpJsonRpc(result)).result as {
+          isError?: boolean;
+          content: Array<{ text: string }>;
+          structuredContent?: { site: Record<string, unknown> };
+        };
+      };
+      const normal = await call(1);
+      expect(normal.isError).not.toBe(true);
+      expect(normal.structuredContent?.site).toMatchObject({ siteUrl, permissionLevel: 'siteOwner', verification_state: 'verified', owner: true });
+      expect(JSON.parse(normal.content[0].text).futureField).toBe('normal');
+
+      // Multibyte content fits a character-count limit but exceeds the UTF-8 budget.
+      extra = '\u00e9'.repeat(23_000);
+      const oversized = await call(2);
+      expect(oversized.isError).toBe(true);
+      expect(oversized.content[0].text).toContain('exceeds the response byte limit');
+      expect(oversized.structuredContent).toBeUndefined();
+      expect(new TextEncoder().encode(JSON.stringify(oversized)).byteLength).toBeLessThan(1_000);
+      expect(detailCalls).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('bounds indexing status MCP RPC metadata without truncating normal receipts', async () => {
+    const googleId = 'indexing-status-budget-user';
+    const targetUrl = 'https://example.com/careers/engineer';
+    await saveUser(workerEnv, googleId, 'status-budget@example.test', 'fixture-refresh-token');
+    let extra = 'normal';
+    let siteListCalls = 0;
+    let metadataCalls = 0;
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input, init) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'fixture-access-token', expires_in: 3600 });
+        }
+        expect(init?.method ?? 'GET').toBe('GET');
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites') {
+          siteListCalls++;
+          return response({ siteEntry: [{ siteUrl: 'sc-domain:example.com', permissionLevel: 'siteOwner' }] });
+        }
+        const parsed = new URL(url);
+        if (`${parsed.origin}${parsed.pathname}` === 'https://indexing.googleapis.com/v3/urlNotifications/metadata') {
+          expect(parsed.searchParams.get('url')).toBe(targetUrl);
+          metadataCalls++;
+          return response({ url: targetUrl, latestUpdate: { url: targetUrl, type: 'URL_UPDATED', notifyTime: '2026-09-22T07:30:00Z', futureField: extra } });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      const call = async (id: number) => {
+        const result = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+            params: { name: 'indexing.status', arguments: { site_url: 'sc-domain:example.com', url: targetUrl } } }),
+        }), workerEnv, { props: { google_id: googleId, email: 'status-budget@example.test' } } as unknown as ExecutionContext);
+        expect(result.status).toBe(200);
+        return (await readMcpJsonRpc(result)).result as {
+          isError?: boolean;
+          content: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+        };
+      };
+      const normal = await call(1);
+      expect(normal.isError).not.toBe(true);
+      expect(normal.structuredContent).toMatchObject({ notification_metadata: { url: targetUrl, latestUpdate: { type: 'URL_UPDATED' } }, notification_receipt_only: true, index_coverage_report: false, indexing_or_removal_completion_proven: false });
+      expect(JSON.parse(normal.content[0].text).notification_metadata.latestUpdate.futureField).toBe('normal');
+
+      extra = '\u00e9'.repeat(23_000);
+      const oversized = await call(2);
+      expect(oversized.isError).toBe(true);
+      expect(oversized.content[0].text).toContain('exceeds the response byte limit');
+      expect(oversized.structuredContent).toBeUndefined();
+      expect(new TextEncoder().encode(JSON.stringify(oversized)).byteLength).toBeLessThan(1_000);
+      expect(siteListCalls).toBe(2);
+      expect(metadataCalls).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('bounds acknowledged indexing publish RPC receipts without retrying the write', async () => {
+    const targetUrl = 'https://example.com/careers/engineer';
+    const originalFetch = globalThis.fetch;
+    let type = 'URL_UPDATED';
+    let extra = 'normal';
+    let siteListCalls = 0;
+    let eligibilityCalls = 0;
+    let posts = 0;
+    try {
+      globalThis.fetch = async (input, init) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'fixture-access-token', expires_in: 3600 });
+        }
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites') {
+          siteListCalls++;
+          return response({ siteEntry: [{ siteUrl: 'sc-domain:example.com', permissionLevel: 'siteOwner' }] });
+        }
+        if (url === targetUrl) {
+          eligibilityCalls++;
+          return type === 'URL_DELETED'
+            ? new Response(null, { status: 404 })
+            : new Response('<script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting"}</script>', {
+                status: 200, headers: { 'content-type': 'text/html' },
+              });
+        }
+        if (url === 'https://indexing.googleapis.com/v3/urlNotifications:publish') {
+          expect(init?.method).toBe('POST');
+          expect(JSON.parse(String(init?.body))).toEqual({ url: targetUrl, type });
+          posts++;
+          return response({ urlNotificationMetadata: { url: targetUrl, futureField: extra } });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      let id = 0;
+      const call = async (name: string, googleId: string) => {
+        const rpc = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call',
+            params: { name, arguments: { site_url: 'sc-domain:example.com', url: targetUrl } } }),
+        }), workerEnv, { props: { google_id: googleId, email: 'publish-budget@example.test' } } as unknown as ExecutionContext);
+        expect(rpc.status).toBe(200);
+        return (await readMcpJsonRpc(rpc)).result as {
+          isError?: boolean;
+          content: Array<{ text: string }>;
+          structuredContent?: Record<string, unknown>;
+        };
+      };
+      for (const [name, notificationType] of [['indexing.request', 'URL_UPDATED'], ['indexing.remove', 'URL_DELETED']]) {
+        // Each fixture user has the real two-notifications-per-day limit.
+        const googleId = `indexing-publish-budget-${notificationType}`;
+        await saveUser(workerEnv, googleId, 'publish-budget@example.test', 'fixture-refresh-token');
+        type = notificationType;
+        extra = 'normal';
+        const normal = await call(name, googleId);
+        expect(normal.isError, normal.isError ? normal.content[0].text : undefined).not.toBe(true);
+        expect(normal.structuredContent?.result).toEqual({ urlNotificationMetadata: { url: targetUrl, futureField: 'normal' } });
+        extra = '\u00e9'.repeat(23_000);
+        const oversized = await call(name, googleId);
+        expect(oversized.isError).not.toBe(true);
+        expect(oversized.structuredContent?.result).toMatchObject({
+          receipt_status: 'unverified',
+          receipt_details_omitted: true,
+          note: expect.stringContaining('Google returned HTTP success'),
+        });
+        expect(oversized.content[0].text).toContain('before considering a new submission');
+        expect(JSON.parse(oversized.content[0].text)).toEqual(oversized.structuredContent);
+        expect(new TextEncoder().encode(oversized.content[0].text).byteLength).toBeLessThan(2_000);
+        if (name === 'indexing.remove') expect(oversized.structuredContent?.removal_completion_proven).toBe(false);
+      }
+      expect(posts).toBe(4);
+      expect(siteListCalls).toBe(4);
+      expect(eligibilityCalls).toBe(4);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -3369,6 +6620,60 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('scopes exact-page quick wins at Google without including sibling URLs', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'quick-wins-exact-page-user', email: 'quick-wins-exact-page@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const exactPage = 'https://example.com/de/Guide';
+    const sibling = 'https://example.com/de/Guide-next';
+    const args = {
+      site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+      min_impressions: 100, min_position: 8, max_position: 20, limit: 20, start_row: 0,
+      page_url: exactPage, query_contains: 'seo',
+    };
+    let requestCount = 0;
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as {
+          dimensions: string[];
+          dimensionFilterGroups?: Array<{ filters: Array<{ dimension: string; operator: string; expression: string }> }>;
+        };
+        requestCount += 1;
+        expect(body.dimensions).toEqual(['query', 'page']);
+        expect(body.dimensionFilterGroups?.[0]?.filters).toEqual([
+          { dimension: 'page', operator: 'equals', expression: exactPage },
+          { dimension: 'query', operator: 'contains', expression: 'seo' },
+        ]);
+        return response({
+          rows: [
+            { keys: ['seo guide', exactPage], clicks: 4, impressions: 200, ctr: 0.02, position: 12 },
+          ],
+        });
+      };
+      const result = (await registered['insights.quick_wins'].handler(args)) as {
+        structuredContent: { page_url: string | null; page_contains: string | null; scope_note: string; quick_wins: Array<{ page: string }> };
+      };
+      expect(result.structuredContent.page_url).toBe(exactPage);
+      expect(result.structuredContent.page_contains).toBeNull();
+      expect(result.structuredContent.quick_wins.map((row) => row.page)).toEqual([exactPage]);
+      expect(result.structuredContent.quick_wins[0].page).not.toBe(sibling);
+      expect(result.structuredContent.scope_note).toMatch(/exact page/i);
+      await expect(registered['insights.quick_wins'].handler({ ...args, page_contains: '/de/' }))
+        .rejects.toThrow('page_contains or page_url');
+      await expect(registered['insights.quick_wins'].handler({ ...args, page_url: 'https://other.example.net/de/Guide' }))
+        .rejects.toThrow('page_url must belong to the site_url Search Console property');
+      expect(requestCount).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('scopes quick wins at Google before pagination while retaining the unfiltered default', async () => {
     const server = await createGscMcpServer(
       workerEnv,
@@ -3496,6 +6801,48 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('applies exact quick-win query equality before pagination without widening case or page scope', async () => {
+    const server = await createGscMcpServer(workerEnv,
+      { google_id: 'quick-wins-exact-query-user', email: 'quick-wins-exact-query@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle);
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const requests: unknown[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      const filters = body.dimensionFilterGroups[0].filters as Array<{ dimension: string; operator: string; expression: string }>;
+      const rows = ['Technical SEO', 'technical seo', 'Technical SEO guide'].map((query) => ({
+        keys: [query, 'https://example.com/de/guide'], clicks: 10, impressions: 200, ctr: 0.05, position: 12,
+      }));
+      return response({ rows: rows.filter((row) => filters.every((filter) => {
+        const value = row.keys[filter.dimension === 'query' ? 0 : 1];
+        return filter.operator === 'equals' ? value === filter.expression : value.includes(filter.expression);
+      })) });
+    });
+    try {
+      const args = { site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 100, min_position: 8, max_position: 20, limit: 20, start_row: 0,
+        query: 'Technical SEO', page_url: 'https://example.com/de/guide', search_type: 'image', data_state: 'final' };
+      const result = await registered['insights.quick_wins'].handler(args) as { structuredContent: {
+        query: string; query_contains: null; quick_wins: Array<{ query: string }>;
+      } };
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ type: 'image', dataState: 'final', dimensions: ['query', 'page'], dimensionFilterGroups: [{ groupType: 'and', filters: [
+        { dimension: 'page', operator: 'equals', expression: args.page_url },
+        { dimension: 'query', operator: 'equals', expression: args.query },
+      ] }] });
+      expect(result.structuredContent.query).toBe(args.query);
+      expect(result.structuredContent.query_contains).toBeNull();
+      expect(result.structuredContent.quick_wins.map((row) => row.query)).toEqual([args.query]);
+      expect(await registered['insights.quick_wins'].handler({ ...args, query_contains: 'seo' })).toMatchObject({ isError: true });
+      expect(requests).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('scopes quick wins to searcher country alongside page and query before pagination', async () => {
     const server = await createGscMcpServer(
       workerEnv,
@@ -3619,6 +6966,57 @@ describe('Worker orchestration', () => {
       expect(all.structuredContent.device).toBeNull();
       expect(all.structuredContent.quick_wins).toHaveLength(2);
       expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves combined country/device quick-win scope at Google with one bounded request', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'quick-wins-multimarket-user', email: 'quick-wins-multimarket@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(body);
+        return response({ rows: [{
+          keys: ['technical seo', 'https://example.com/de/guide'],
+          clicks: 5, impressions: 240, ctr: 5 / 240, position: 12,
+        }] });
+      };
+      const args = {
+        site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 100, min_position: 8, max_position: 20, limit: 20, start_row: 0,
+        page_contains: '/de/', query_contains: 'seo', countries: ['deu', 'usa'], devices: ['mobile', 'desktop'],
+      };
+      const result = (await registered['insights.quick_wins'].handler(args)) as {
+        structuredContent: { countries: string[]; devices: string[]; scope_note: string; quick_wins: unknown[] };
+      };
+      expect(requests).toHaveLength(1);
+      expect(requests[0].dimensionFilterGroups).toEqual([{
+        groupType: 'and',
+        filters: [
+          { dimension: 'page', operator: 'contains', expression: '/de/' },
+          { dimension: 'query', operator: 'contains', expression: 'seo' },
+        ],
+        filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'USA'] },
+          { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+        ],
+      }]);
+      expect(result.structuredContent.countries).toEqual(['DEU', 'USA']);
+      expect(result.structuredContent.devices).toEqual(['mobile', 'desktop']);
+      expect(result.structuredContent.quick_wins).toHaveLength(1);
+      expect(result.structuredContent.scope_note).toMatch(/one combined segment/i);
+      await registered['insights.quick_wins'].handler({ ...args, country: 'FRA' });
+      expect(requests).toHaveLength(1);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -4083,6 +7481,106 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('preserves combined country/device scope in one cannibalization request without inventing market attribution', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'cannibal-combined-user', email: 'cannibal-combined@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return response({ rows: [
+          { keys: ['seo', 'https://example.com/de/seo'], impressions: 300, clicks: 15, ctr: 0.05, position: 9 },
+          { keys: ['seo', 'https://example.com/en/seo'], impressions: 150, clicks: 6, ctr: 0.04, position: 12 },
+        ] });
+      };
+      const args = {
+        site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 1, min_page_percentage: 1, limit: 20, start_row: 0,
+      };
+      const combined = (await registered['insights.cannibalization'].handler({
+        ...args, query_contains: 'seo', countries: ['deu', 'USA'], devices: ['mobile', 'desktop'],
+      })) as { structuredContent: {
+        country: string | null; device: string | null; countries: string[]; devices: string[];
+        scope_note: string; candidates: Array<{ page_count: number }>;
+      } };
+      expect(requests).toHaveLength(1);
+      expect(requests[0].dimensionFilterGroups).toEqual([{
+        groupType: 'and',
+        filters: [{ dimension: 'query', operator: 'contains', expression: 'seo' }],
+        filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'USA'] },
+          { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+        ],
+      }]);
+      expect(combined.structuredContent.country).toBeNull();
+      expect(combined.structuredContent.device).toBeNull();
+      expect(combined.structuredContent.countries).toEqual(['DEU', 'USA']);
+      expect(combined.structuredContent.devices).toEqual(['mobile', 'desktop']);
+      expect(combined.structuredContent.scope_note).toMatch(/one combined segment/i);
+      expect(combined.structuredContent.scope_note).toMatch(/not independent.*attribution/i);
+      expect(combined.structuredContent.candidates[0].page_count).toBe(2);
+      const mixed = await registered['insights.cannibalization'].handler({
+        ...args, country: 'DEU', countries: ['USA'],
+      }) as { isError?: boolean };
+      expect(mixed.isError).toBe(true);
+      expect(requests).toHaveLength(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('keeps competing pages for one exact case-sensitive overlap query', async () => {
+    const server = await createGscMcpServer(workerEnv,
+      { google_id: 'overlap-exact-query-user', email: 'overlap-exact-query@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle);
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const requests: unknown[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      const filters = body.dimensionFilterGroups[0].filters as Array<{ dimension: string; operator: string; expression: string }>;
+      const rows = ['Technical SEO', 'technical seo', 'Technical SEO guide'].flatMap((query) =>
+        ['/de/guide', '/de/overview', '/en/guide'].map((page) => ({
+          keys: [query, `https://example.com${page}`], clicks: 10, impressions: 200, ctr: 0.05, position: 12,
+        })));
+      return response({ rows: rows.filter((row) => filters.every((filter) => {
+        const value = row.keys[filter.dimension === 'query' ? 0 : 1];
+        return filter.operator === 'equals' ? value === filter.expression : value.includes(filter.expression);
+      })) });
+    });
+    try {
+      const args = { site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 1, min_page_percentage: 1, limit: 20, start_row: 0,
+        query: 'Technical SEO', page_contains: '/de/', search_type: 'image', data_state: 'final',
+        countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] };
+      const result = await registered['insights.cannibalization'].handler(args) as { structuredContent: {
+        query: string; query_contains: null; candidates: Array<{ query: string; page_count: number }>;
+      } };
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ type: 'image', dataState: 'final', dimensions: ['query', 'page'], dimensionFilterGroups: [{ groupType: 'and', filters: [
+        { dimension: 'page', operator: 'contains', expression: '/de/' },
+        { dimension: 'query', operator: 'equals', expression: args.query },
+      ], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }, { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] }] }] });
+      expect(result.structuredContent.query).toBe(args.query);
+      expect(result.structuredContent.query_contains).toBeNull();
+      expect(result.structuredContent.candidates).toHaveLength(1);
+      expect(result.structuredContent.candidates[0]).toMatchObject({ query: args.query, page_count: 2 });
+      expect(await registered['insights.cannibalization'].handler({ ...args, query_contains: 'seo' })).toMatchObject({ isError: true });
+      expect(requests).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('preserves device scope when investigating query/page overlap', async () => {
     const server = await createGscMcpServer(
       workerEnv,
@@ -4185,6 +7683,236 @@ describe('Worker orchestration', () => {
       expect(requests[3].type).toBeUndefined();
       expect(web.structuredContent.search_type).toBe('web');
       expect(requests).toHaveLength(4);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves multi-country and multi-device content-decay scope across both periods', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'decay-multimarket-user', email: 'decay-multimarket@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const tool = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          isError?: boolean;
+          content: Array<{ text: string }>;
+          structuredContent: { countries: string[] | null; devices: string[] | null; scope_note: string };
+        }>;
+      }>;
+    })._registeredTools['insights.content_decay'];
+    const originalFetch = globalThis.fetch;
+    const requests: Array<{ dimensionFilterGroups?: unknown[] }> = [];
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return response({ rows: [{
+          keys: ['https://example.com/de/guide'], clicks: requests.length === 1 ? 8 : 35,
+          impressions: requests.length === 1 ? 200 : 500, ctr: 0.04, position: 9,
+        }] });
+      };
+      const result = await tool.handler({
+        site_url: 'sc-domain:example.com', compare_days: 14,
+        page_contains: '/de/', countries: ['deu', 'aut'], devices: ['desktop', 'mobile'],
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent.countries).toEqual(['DEU', 'AUT']);
+      expect(result.structuredContent.devices).toEqual(['desktop', 'mobile']);
+      expect(result.structuredContent.scope_note).toMatch(/combined|OR within/i);
+      expect(requests).toHaveLength(2);
+      const expectedFilters = [{
+        groupType: 'and',
+        filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+        filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'AUT'] },
+          { dimension: 'device', expressions: ['DESKTOP', 'MOBILE'] },
+        ],
+      }];
+      expect(requests[0].dimensionFilterGroups).toEqual(expectedFilters);
+      expect(requests[1].dimensionFilterGroups).toEqual(expectedFilters);
+      const mixedCountry = await tool.handler({ site_url: 'sc-domain:example.com', country: 'DEU', countries: ['AUT'] });
+      const mixedDevice = await tool.handler({ site_url: 'sc-domain:example.com', device: 'mobile', devices: ['desktop'] });
+      expect(mixedCountry.isError).toBe(true);
+      expect(mixedDevice.isError).toBe(true);
+      expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('uses one property-validated exact page in both content-decay periods', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'decay-exact-user', email: 'decay-exact@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const tool = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools['insights.content_decay'];
+    const originalFetch = globalThis.fetch;
+    const requests: Array<{ dimensionFilterGroups?: unknown[] }> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toContain('/searchAnalytics/query');
+        requests.push(JSON.parse(String(init?.body)));
+        return response({ rows: [{
+          keys: ['https://example.com/Guide'],
+          clicks: requests.length === 1 ? 6 : 40,
+          impressions: requests.length === 1 ? 100 : 500,
+          ctr: 0.06, position: 8,
+        }] });
+      };
+      const result = await tool.handler({
+        site_url: 'sc-domain:example.com', compare_days: 14,
+        page_url: 'https://example.com/Guide', query_contains: 'SEO',
+        countries: ['deu', 'aut'],
+      }) as { structuredContent: { page_url: string; page_contains: string | null; scope_note: string } };
+      expect(result.structuredContent.page_url).toBe('https://example.com/Guide');
+      expect(result.structuredContent.page_contains).toBeNull();
+      expect(result.structuredContent.scope_note).toContain('exact page');
+      expect(requests).toHaveLength(2);
+      for (const body of requests) {
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'equals', expression: 'https://example.com/Guide' },
+            { dimension: 'query', operator: 'contains', expression: 'SEO' },
+          ],
+          filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }],
+        }]);
+      }
+      await expect(tool.handler({ site_url: 'sc-domain:example.com', page_url: 'https://example.com/Guide', page_contains: '/Guide' })).rejects.toThrow(/page_contains|page_url/);
+      await expect(tool.handler({ site_url: 'https://example.com/de/', page_url: 'https://example.com/fr/Guide' })).rejects.toThrow();
+      expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves one case-sensitive exact query in both content-decay periods', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'decay-exact-query-user', email: 'decay-exact-query@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const tool = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{
+          isError?: boolean;
+          structuredContent: { query: string | null; query_contains: string | null; scope_note: string; comparison_scope: string };
+        }>;
+      }>;
+    })._registeredTools['insights.content_decay'];
+    const args = {
+      site_url: 'sc-domain:example.com', compare_days: 14,
+      page_contains: '/de/', query: 'Technical SEO',
+      countries: ['deu', 'aut'], devices: ['desktop', 'mobile'],
+    };
+    const parsed = await tool.inputSchema.safeParseAsync(args);
+    expect(parsed.success).toBe(true);
+    expect(parsed.data?.query).toBe(args.query);
+    expect((await tool.inputSchema.safeParseAsync({ ...args, query: '  ' })).success).toBe(false);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<{ dimensions: string[]; dimensionFilterGroups?: unknown[] }> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toContain('/searchAnalytics/query');
+        requests.push(JSON.parse(String(init?.body)));
+        return response({ rows: [{ keys: ['https://example.com/de/guide'],
+          clicks: requests.length === 1 ? 8 : 35,
+          impressions: requests.length === 1 ? 200 : 500, ctr: 0.04, position: 9,
+        }] });
+      };
+      const result = await tool.handler(parsed.data!);
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent.query).toBe(args.query);
+      expect(result.structuredContent.query_contains).toBeNull();
+      expect(result.structuredContent.scope_note).toContain('case-sensitive');
+      expect(result.structuredContent.comparison_scope).toBe('common_returned_rows_only');
+      expect(requests).toHaveLength(2);
+      for (const body of requests) {
+        expect(body.dimensions).toEqual(['page']);
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and', filters: [
+            { dimension: 'page', operator: 'contains', expression: '/de/' },
+            { dimension: 'query', operator: 'equals', expression: args.query },
+          ], filterLists: [
+            { dimension: 'country', expressions: ['DEU', 'AUT'] },
+            { dimension: 'device', expressions: ['DESKTOP', 'MOBILE'] },
+          ],
+        }]);
+      }
+      expect((await tool.handler({ ...args, query_contains: 'SEO' })).isError).toBe(true);
+      expect((await tool.handler({ ...args, search_type: 'webMultimodal' })).isError).toBe(true);
+      expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('compares webMultimodal page declines without inventing missing average positions', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'visual-decay-user', email: 'visual-decay@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const tool = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean }> };
+        handler: (args: Record<string, unknown>) => Promise<{
+          isError?: boolean;
+          structuredContent: {
+            search_type: string;
+            decay_results: Array<{ classification: string; previous_position: number | null; recent_position: number | null }>;
+          };
+        }>;
+      }>;
+    })._registeredTools['insights.content_decay'];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      compare_days: 14,
+      search_type: 'webMultimodal',
+      page_url: 'https://example.com/visual-guide',
+    };
+    expect((await tool.inputSchema.safeParseAsync(args)).success).toBe(true);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<{ type: string; dimensions: string[]; dimensionFilterGroups?: unknown[] }> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toContain('/searchAnalytics/query');
+        requests.push(JSON.parse(String(init?.body)));
+        return response({ rows: [{
+          keys: ['https://example.com/visual-guide'],
+          clicks: requests.length === 1 ? 20 : 40,
+          impressions: requests.length === 1 ? 100 : 250,
+          ctr: requests.length === 1 ? 0.2 : 0.16,
+        }] });
+      };
+      const result = await tool.handler(args);
+      expect(result.isError).not.toBe(true);
+      expect(requests).toHaveLength(2);
+      for (const body of requests) {
+        expect(body.type).toBe('webMultimodal');
+        expect(body.dimensions).toEqual(['page']);
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and',
+          filters: [{ dimension: 'page', operator: 'equals', expression: args.page_url }],
+        }]);
+      }
+      expect(result.structuredContent.search_type).toBe('webMultimodal');
+      expect(result.structuredContent.decay_results).toEqual([
+        expect.objectContaining({
+          classification: 'likely_decay',
+          previous_position: null,
+          recent_position: null,
+        }),
+      ]);
+      const unsupportedQueryScope = await tool.handler({ ...args, query_contains: 'camera query' });
+      expect(unsupportedQueryScope.isError).toBe(true);
+      expect(requests).toHaveLength(2);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -4716,6 +8444,59 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('pins Search-visible page continuation to the resolved property and dates across a Pacific day change', async () => {
+    await saveUser(workerEnv, 'window-pages-user', 'window@example.test', 'window-refresh-token');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'window-pages-user', email: 'window@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-25T07:59:00Z'));
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'window-pages-access', expires_in: 3600 });
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query') {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          return response({ rows: body.startRow === 0 ? [{
+            keys: ['https://example.com/de/guide/'], clicks: 2, impressions: 40, ctr: 0.05, position: 8,
+          }] : [] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      const scope = { site_url: 'sc-domain:example.com', query: 'Technical SEO', search_type: 'image', country: 'deu', row_limit: 1 };
+      type PageResult = { content: Array<{ text: string }>; structuredContent: {
+        site_url: string; start_date: string; end_date: string;
+        result_page: { has_more: boolean; next_start_row?: number };
+      } };
+      const first = await registered['indexing.list_pages'].handler(scope) as PageResult;
+      expect(first.structuredContent).toMatchObject({
+        site_url: scope.site_url, start_date: '2026-10-23', end_date: '2026-11-21',
+        result_page: { has_more: true, next_start_row: 1 },
+      });
+      expect(JSON.parse(first.content[0].text)).toEqual(first.structuredContent);
+      vi.setSystemTime(new Date('2026-11-25T08:01:00Z'));
+      const { site_url, start_date, end_date, result_page } = first.structuredContent;
+      const next = await registered['indexing.list_pages'].handler({
+        ...scope, site_url, start_date, end_date, start_row: result_page.next_start_row,
+      }) as PageResult;
+      expect(requests).toHaveLength(2);
+      expect(requests[0]).toMatchObject({ startDate: '2026-10-23', endDate: '2026-11-21', startRow: 0 });
+      expect(requests[1]).toEqual({ ...requests[0], startRow: 1 });
+      expect(next.structuredContent).toMatchObject({ site_url, start_date, end_date, result_page: { has_more: false } });
+    } finally {
+      globalThis.fetch = originalFetch;
+      vi.useRealTimers();
+    }
+  });
+
   it('scopes search-visible pages to a URL section at Google before pagination', async () => {
     await saveUser(workerEnv, 'section-pages-user', 'section@example.test', 'section-refresh-token');
     const server = await createGscMcpServer(
@@ -4779,15 +8560,347 @@ describe('Worker orchestration', () => {
       expect(filtered.structuredContent.pages[0]?.page).toBe('https://example.com/de/guide/');
       expect(filtered.structuredContent.result_page).toMatchObject({ start_row: 12, has_more: false });
 
+      const topicScoped = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        page_contains: '/de/',
+        query_contains: 'seo audit',
+        row_limit: 25,
+      })) as { structuredContent: { query_contains: string | null; note: string } };
+      expect(requests[1]).toMatchObject({
+        dimensions: ['page'],
+        dimensionFilterGroups: [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'contains', expression: '/de/' },
+            { dimension: 'query', operator: 'contains', expression: 'seo audit' },
+          ],
+        }],
+      });
+      expect(topicScoped.structuredContent.query_contains).toBe('seo audit');
+      expect(topicScoped.structuredContent.note).toMatch(/query topic|matching queries/i);
+
+      const marketScoped = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        page_contains: '/de/',
+        query_contains: 'seo audit',
+        country: 'deu',
+        device: 'mobile',
+        row_limit: 25,
+      })) as { structuredContent: { country?: string; device?: string; note: string } };
+      expect(requests[2]).toMatchObject({
+        dimensions: ['page'],
+        dimensionFilterGroups: [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'contains', expression: '/de/' },
+            { dimension: 'query', operator: 'contains', expression: 'seo audit' },
+            { dimension: 'country', operator: 'equals', expression: 'DEU' },
+            { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+          ],
+        }],
+      });
+      expect(marketScoped.structuredContent).toMatchObject({ country: 'DEU', device: 'mobile' });
+      expect(marketScoped.structuredContent.note).toMatch(/searcher country|searcher device/i);
+
+      await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        country: 'SVN',
+        row_limit: 25,
+      });
+      expect(requests[3]).toMatchObject({
+        dimensionFilterGroups: [{ groupType: 'and', filters: [
+          { dimension: 'country', operator: 'equals', expression: 'SVN' },
+        ] }],
+      });
+      await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        device: 'desktop',
+        row_limit: 25,
+      });
+      expect(requests[4]).toMatchObject({
+        dimensionFilterGroups: [{ groupType: 'and', filters: [
+          { dimension: 'device', operator: 'equals', expression: 'DESKTOP' },
+        ] }],
+      });
+
       const unfiltered = (await registered['indexing.list_pages'].handler({
         site_url: 'sc-domain:example.com',
         start_date: '2026-06-01',
         end_date: '2026-06-30',
         row_limit: 25,
       })) as { structuredContent: { page_contains: string | null } };
-      expect(requests).toHaveLength(2);
-      expect(requests[1]).not.toHaveProperty('dimensionFilterGroups');
+      expect(requests).toHaveLength(6);
+      expect(requests[5]).not.toHaveProperty('dimensionFilterGroups');
+      expect(requests[5]).not.toHaveProperty('type');
       expect(unfiltered.structuredContent.page_contains).toBeNull();
+
+      const exactPage = 'https://example.com/de/guide/';
+      const exact = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        page_url: exactPage,
+        query_contains: 'seo audit',
+        country: 'deu',
+        row_limit: 25,
+        start_row: 2,
+      })) as { structuredContent: { page_url?: string; page_contains: string | null; note: string } };
+      expect(requests[6]).toMatchObject({
+        dimensions: ['page'],
+        rowLimit: 25,
+        startRow: 2,
+        dimensionFilterGroups: [{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'equals', expression: exactPage },
+          { dimension: 'query', operator: 'contains', expression: 'seo audit' },
+          { dimension: 'country', operator: 'equals', expression: 'DEU' },
+        ] }],
+      });
+      expect(exact.structuredContent).toMatchObject({ page_url: exactPage, page_contains: null });
+      expect(exact.structuredContent.note).toMatch(/exact page|case-sensitive/i);
+
+      const conflicting = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        page_contains: '/de/',
+        page_url: exactPage,
+      })) as { isError?: boolean };
+      expect(conflicting.isError).toBe(true);
+      await expect(registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        page_url: 'https://outside.example.net/private/',
+      })).rejects.toThrow();
+      expect(requests).toHaveLength(7);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('uses one Google page read for combined searcher countries and devices', async () => {
+    await saveUser(workerEnv, 'market-pages-user', 'market@example.test', 'market-refresh-token');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'market-pages-user', email: 'market@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'market-pages-access', expires_in: 3600 });
+        }
+        if (url.endsWith('/searchAnalytics/query')) {
+          requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return response({ rows: [{
+            keys: ['https://example.com/de/guide/'], clicks: 2, impressions: 40, ctr: 0.05,
+          }] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+
+      const args = {
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        search_type: 'image',
+        page_contains: '/de/',
+        query_contains: 'seo',
+        countries: ['deu', 'aut'],
+        devices: ['desktop', 'mobile'],
+        row_limit: 25,
+        start_row: 6,
+      };
+      const result = (await registered['indexing.list_pages'].handler(args)) as {
+        structuredContent: {
+          countries?: string[];
+          devices?: string[];
+          pages: Array<{ position: number | null }>;
+          note: string;
+          result_page: { start_row: number };
+        };
+      };
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        type: 'image',
+        dimensions: ['page'],
+        rowLimit: 25,
+        startRow: 6,
+        dimensionFilterGroups: [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'contains', expression: '/de/' },
+            { dimension: 'query', operator: 'contains', expression: 'seo' },
+          ],
+          filterLists: [
+            { dimension: 'country', expressions: ['DEU', 'AUT'] },
+            { dimension: 'device', expressions: ['DESKTOP', 'MOBILE'] },
+          ],
+        }],
+      });
+      expect(result.structuredContent).toMatchObject({
+        countries: ['DEU', 'AUT'], devices: ['desktop', 'mobile'],
+        result_page: { start_row: 6 },
+      });
+      expect(result.structuredContent.pages[0].position).toBeNull();
+      expect(result.structuredContent.note).toMatch(/combined|OR within/i);
+      const { query_contains: _topic, ...otherScope } = args;
+      const exactArgs = { ...otherScope, query: 'Technical SEO' };
+      const exactParsed = await registered['indexing.list_pages'].inputSchema.safeParseAsync(exactArgs);
+      expect(exactParsed.success).toBe(true);
+      expect(exactParsed.data).toMatchObject({ query: 'Technical SEO' });
+      expect((await registered['indexing.list_pages'].inputSchema.safeParseAsync({ ...exactArgs, query: '   ' })).success).toBe(false);
+      const exactResult = (await registered['indexing.list_pages'].handler(exactArgs)) as {
+        structuredContent: { query?: string; query_contains: string | null; note: string };
+      };
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toMatchObject({
+        type: 'image',
+        dimensions: ['page'],
+        rowLimit: 25,
+        startRow: 6,
+        dimensionFilterGroups: [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'contains', expression: '/de/' },
+            { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+          ],
+          filterLists: [
+            { dimension: 'country', expressions: ['DEU', 'AUT'] },
+            { dimension: 'device', expressions: ['DESKTOP', 'MOBILE'] },
+          ],
+        }],
+      });
+      expect(exactResult.structuredContent).toMatchObject({ query: 'Technical SEO', query_contains: null });
+      expect(exactResult.structuredContent.note).toMatch(/case-sensitive query equals/);
+      for (const invalid of [
+        { ...exactArgs, query_contains: 'SEO' },
+        ...['discover', 'googleNews', 'webMultimodal'].map(search_type => ({ ...exactArgs, search_type })),
+      ]) {
+        const rejected = await registered['indexing.list_pages'].handler(invalid) as { isError?: boolean };
+        expect(rejected.isError).toBe(true);
+      }
+      for (const invalid of [
+        { ...args, country: 'DEU' },
+        { ...args, device: 'desktop' },
+        { ...args, countries: ['deu', 'DEU'] },
+        { ...args, devices: ['mobile', 'mobile'] },
+        { ...args, search_type: 'discover' },
+      ]) {
+        const rejected = await registered['indexing.list_pages'].handler(invalid);
+        expect(JSON.stringify(rejected)).toMatch(/country|device|query_contains/i);
+      }
+      expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('selects the requested Search-visible page surface without adding provider reads', async () => {
+    await saveUser(workerEnv, 'surface-pages-user', 'surface@example.test', 'surface-refresh-token');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'surface-pages-user', email: 'surface@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'surface-pages-access', expires_in: 3600 });
+        }
+        if (url.endsWith('/searchAnalytics/query')) {
+          requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return response({ rows: [{
+            keys: ['https://example.com/visual/guide/'],
+            clicks: 3,
+            impressions: 40,
+            ctr: 0.075,
+          }] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+
+      const visual = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        row_limit: 25,
+        search_type: 'webMultimodal',
+        page_contains: '/visual/',
+        country: 'DEU',
+      })) as { structuredContent: { search_type?: string; pages: Array<{ position: number | null }>; note: string } };
+      expect(requests[0]).toMatchObject({
+        type: 'webMultimodal',
+        dimensions: ['page'],
+        dimensionFilterGroups: [{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'contains', expression: '/visual/' },
+          { dimension: 'country', operator: 'equals', expression: 'DEU' },
+        ] }],
+      });
+      expect(visual.structuredContent.search_type).toBe('webMultimodal');
+      expect(visual.structuredContent.pages[0].position).toBeNull();
+      expect(visual.structuredContent.note).toMatch(/multimodal|visual/i);
+
+      const discover = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        row_limit: 25,
+        search_type: 'discover',
+      })) as { structuredContent: { search_type?: string; pages: Array<{ position: number | null }> } };
+      expect(requests[1].type).toBe('discover');
+      expect(discover.structuredContent.search_type).toBe('discover');
+      expect(discover.structuredContent.pages[0].position).toBeNull();
+
+      const image = (await registered['indexing.list_pages'].handler({
+        site_url: 'sc-domain:example.com',
+        start_date: '2026-06-01',
+        end_date: '2026-06-30',
+        row_limit: 25,
+        search_type: 'image',
+        query_contains: 'diagram',
+      })) as { structuredContent: { search_type?: string } };
+      expect(requests[2]).toMatchObject({
+        type: 'image',
+        dimensionFilterGroups: [{ filters: [
+          { dimension: 'query', operator: 'contains', expression: 'diagram' },
+        ] }],
+      });
+      expect(image.structuredContent.search_type).toBe('image');
+
+      for (const unsupported of ['webMultimodal', 'discover', 'googleNews']) {
+        const rejected = await registered['indexing.list_pages'].handler({
+          site_url: 'sc-domain:example.com',
+          start_date: '2026-06-01',
+          end_date: '2026-06-30',
+          row_limit: 25,
+          search_type: unsupported,
+          query_contains: 'visual topic',
+        });
+        expect(JSON.stringify(rejected)).toMatch(/does not support query_contains/i);
+      }
+      expect(requests).toHaveLength(3);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -4860,7 +8973,7 @@ describe('Worker orchestration', () => {
     }
   });
 
-  it('applies the same Search Analytics segment to both comparison periods', async () => {
+  it('applies the same Search Analytics segment and list filters to both comparison periods', async () => {
     await saveUser(
       workerEnv,
       'compare-user',
@@ -4892,6 +9005,10 @@ describe('Worker orchestration', () => {
             operator: 'includingRegex',
             expression: 'example|brand',
           },
+        ],
+        filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'AUT'] },
+          { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
         ],
       },
     ];
@@ -5691,6 +9808,69 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('withholds cross-period analytics and decay comparisons only for contradictory concrete aggregation', async () => {
+    const scenarios = [
+      { modes: ['byPage', 'byProperty'], empty: false, reject: true },
+      { modes: ['byPage', 'byPage'], empty: false, reject: false },
+      { modes: ['byPage', undefined], empty: false, reject: false },
+      { modes: ['auto', 'byProperty'], empty: false, reject: false },
+      { modes: ['byPage', 'byProperty'], empty: true, reject: false },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const tool of ['analytics.compare', 'insights.content_decay']) {
+        for (const [index, scenario] of scenarios.entries()) {
+          const server = await createGscMcpServer(
+            workerEnv,
+            { google_id: `period-aggregation-${tool}-${index}`, email: 'aggregation@example.test' },
+            { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+          );
+          const tools = (server as unknown as {
+            _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+          })._registeredTools;
+          let requests = 0;
+          globalThis.fetch = async (input: RequestInfo | URL) => {
+            expect(requestUrl(input)).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+            const period = requests++;
+            return response({
+              rows: scenario.empty && period === 0 ? [] : [{
+                keys: ['https://example.com/shared'], clicks: period === 0 ? 10 : 50,
+                impressions: period === 0 ? 100 : 500, ctr: 0.1, position: 10,
+              }],
+              responseAggregationType: scenario.modes[period],
+            });
+          };
+          const args = tool === 'analytics.compare' ? {
+            site_url: 'sc-domain:example.com', dimension: 'page',
+            start_date_a: '2026-09-01', end_date_a: '2026-09-07',
+            start_date_b: '2026-08-25', end_date_b: '2026-08-31',
+          } : { site_url: 'sc-domain:example.com', compare_days: 14 };
+          const result = tools[tool].handler(args);
+          if (scenario.reject) {
+            await expect(result).rejects.toThrow(/inconsistent response aggregation/i);
+          } else {
+            const payload = (await result) as { structuredContent: Record<string, unknown> };
+            expect(payload.structuredContent[tool === 'analytics.compare' ? 'comparisons' : 'decay_results'])
+              .toHaveLength(scenario.empty ? 0 : 1);
+            const pagination = payload.structuredContent.pagination as Record<string, Record<string, unknown>>;
+            const periodKeys = tool === 'analytics.compare' ? ['period_a', 'period_b'] : ['recent', 'previous'];
+            for (const [period, key] of periodKeys.entries()) {
+              const mode = scenario.modes[period];
+              if ((scenario.empty && period === 0) || mode === undefined || mode === 'auto') {
+                expect(pagination[key]).not.toHaveProperty('response_aggregation_type');
+              } else {
+                expect(pagination[key].response_aggregation_type).toBe(mode);
+              }
+            }
+          }
+          expect(requests).toBe(2);
+        }
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('compares Discover page evidence without manufacturing average positions or permitting query grouping', async () => {
     await saveUser(workerEnv, 'discover-compare-user', 'discover@example.test', 'discover-refresh');
     const server = await createGscMcpServer(
@@ -6085,6 +10265,98 @@ describe('Worker orchestration', () => {
       globalThis.fetch = originalFetch;
     }
   });
+  it('rejects an oversized weekly digest without returning partial Markdown', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-output-bound-user', email: 'digest-output-bound@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, string>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: { markdown: string } }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+    const originalFetch = globalThis.fetch;
+    let oversized = false;
+    let requests = 0;
+    try {
+      globalThis.fetch = async (_input, init) => {
+        requests += 1;
+        const body = JSON.parse(String(init?.body)) as { dimensions: string[] };
+        const metric = { clicks: 1, impressions: 100, ctr: 0.01, position: 8 };
+        if (body.dimensions.length === 0) return response({ rows: [{ keys: [], ...metric }] });
+        if (body.dimensions[0] === 'query') return response({ rows: [{ keys: ['normal query'], ...metric }] });
+        const suffix = oversized ? '\u4e2d'.repeat(1800) : 'short';
+        return response({ rows: Array.from({ length: 5 }, (_, i) => ({ keys: [`https://example.com/${i}/${suffix}`], ...metric })) });
+      };
+      const args = { site_url: 'sc-domain:example.com', end_date: '2026-09-17' };
+      const normal = await handler(args);
+      expect(normal.isError).not.toBe(true);
+      expect(normal.structuredContent?.markdown).toContain('https://example.com/0/short');
+      oversized = true;
+      const large = await handler(args);
+      expect(large.isError).toBe(true);
+      expect(large.content[0]?.text).toContain('response byte limit');
+      expect(large.structuredContent).toBeUndefined();
+      expect(requests).toBe(10);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves one exact query across finalized and preliminary weekly digest requests', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-exact-query-user', email: 'digest-exact-query@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+    const exactQuery = 'Technical SEO';
+    const pageUrl = 'https://example.com/de/pricing/';
+    const requests: Array<Record<string, unknown>> = [];
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { dimensions: string[] };
+        requests.push(body);
+        const keys = body.dimensions[0] === 'query' ? [exactQuery] : body.dimensions[0] === 'page' ? [pageUrl] : [];
+        return response({ rows: [{ keys, clicks: 1, impressions: 100, ctr: 0.01, position: 8 }] });
+      };
+      const args = {
+        site_url: 'sc-domain:example.com', query: exactQuery, page_url: pageUrl,
+        search_type: 'image', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+      };
+      for (const [endDate, count] of [['2026-09-17', 5], [getSearchConsoleCalendarDate(), 3]] as const) {
+        requests.length = 0;
+        const result = await handler({ ...args, end_date: endDate });
+        expect(result.isError).not.toBe(true);
+        expect(requests).toHaveLength(count);
+        for (const request of requests) {
+          expect(request.type).toBe('image');
+          expect(request.dimensionFilterGroups).toEqual([{
+            groupType: 'and', filters: [
+              { dimension: 'page', operator: 'equals', expression: pageUrl },
+              { dimension: 'query', operator: 'equals', expression: exactQuery },
+            ], filterLists: [
+              { dimension: 'country', expressions: ['DEU', 'AUT'] },
+              { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+            ],
+          }]);
+        }
+        expect(result.content[0]?.text).toContain('**Exact query filter:** Technical SEO');
+        expect(result.content[0]?.text).toContain('case-sensitive');
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('reserves five shared Search Analytics units before running a weekly digest', async () => {
     const take = vi.fn(async (_bucket: string, policy: { category: string }, _units: number) => ({
       allowed: policy.category !== 'search-analytics',
@@ -6154,6 +10426,32 @@ describe('Worker orchestration', () => {
     ]);
   });
 
+  it('rejects ambiguous weekly digest single/list scopes before any quota or Google request', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const getAccessToken = vi.fn(async () => { throw new Error('Unexpected credential retrieval in conflict fixture'); });
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-conflict-user', email: 'conflict@example.test' },
+      { getAccessToken } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+
+    const countryResult = await handler({ site_url: 'sc-domain:example.com', country: 'SVN', countries: ['DEU'] });
+    const deviceResult = await handler({ site_url: 'sc-domain:example.com', device: 'mobile', devices: ['desktop'] });
+    const queryResult = await handler({ site_url: 'sc-domain:example.com', query: 'Technical SEO', query_contains: 'SEO' });
+    expect(countryResult.isError).toBe(true);
+    expect(countryResult.content[0]?.text).toContain('Use country or countries, not both');
+    expect(deviceResult.isError).toBe(true);
+    expect(deviceResult.content[0]?.text).toContain('Use device or devices, not both');
+    expect(queryResult.isError).toBe(true);
+    expect(queryResult.content[0]?.text).toContain('Use query or query_contains, not both');
+    expect(take).not.toHaveBeenCalled();
+    expect(getAccessToken).not.toHaveBeenCalled();
+  });
   it('charges a weekly digest retry in addition to its five upfront Analytics units', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const server = await createGscMcpServer(

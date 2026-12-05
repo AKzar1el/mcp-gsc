@@ -539,6 +539,10 @@ export async function getSite(
   if (!isSiteEntry(data)) {
     throw new Error('Google Search Console sites.get response contains invalid property data.');
   }
+  // Permission metadata must belong to the exact property the caller selected.
+  if (data.siteUrl !== siteUrl) {
+    throw new Error('Google Search Console sites.get response does not match the requested property identifier.');
+  }
   return data;
 }
 
@@ -645,10 +649,9 @@ export interface SearchAnalyticsQuery {
 }
 
 function inclusiveCalendarDayCount(startDate: string, endDate: string): number {
-  const [startYear, startMonth, startDay] = startDate.split('-').map(Number);
-  const [endYear, endMonth, endDay] = endDate.split('-').map(Number);
-  const startUtc = Date.UTC(startYear, startMonth - 1, startDay);
-  const endUtc = Date.UTC(endYear, endMonth - 1, endDay);
+  // Date.UTC remaps numeric years 0-99 to 1900-1999; ISO parsing preserves the year.
+  const startUtc = Date.parse(`${startDate}T00:00:00Z`);
+  const endUtc = Date.parse(`${endDate}T00:00:00Z`);
   return Math.floor((endUtc - startUtc) / 86_400_000) + 1;
 }
 
@@ -874,6 +877,20 @@ export interface PaginatedSearchAnalyticsResult {
   rows: SearchAnalyticsRow[];
   pagesFetched: number;
   localLimitReached: boolean;
+  /** Concrete aggregation observed on a page contributing rows, if reported. */
+  responseAggregationType?: string;
+}
+
+export function assertComparableSearchAnalyticsAggregation(
+  first: PaginatedSearchAnalyticsResult,
+  second: PaginatedSearchAnalyticsResult,
+): void {
+  const firstMode = first.responseAggregationType;
+  const secondMode = second.responseAggregationType;
+  if (first.rows.length && second.rows.length && firstMode && secondMode
+      && firstMode !== 'auto' && secondMode !== 'auto' && firstMode !== secondMode) {
+    throw new Error('Search Analytics returned inconsistent response aggregation across periods; no comparable results are available.');
+  }
 }
 
 interface SearchAnalyticsPaginationOptions {
@@ -1226,6 +1243,17 @@ export async function querySearchAnalytics(
   if (rows.length > body.rowLimit) {
     throw new Error('Search Analytics response contains invalid rows: requested rowLimit exceeded.');
   }
+  // Grouped rows must be unique by their complete ordered dimension tuple.
+  if (body.dimensions.length > 0) {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const tuple = JSON.stringify(row.keys);
+      if (seen.has(tuple)) {
+        throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+      }
+      seen.add(tuple);
+    }
+  }
   const rawMetadata = data.metadata === undefined ? undefined : asUnknownRecord(data.metadata);
   if ((data.metadata !== undefined && !rawMetadata) ||
       (data.responseAggregationType !== undefined &&
@@ -1277,6 +1305,7 @@ export async function querySearchAnalyticsPaginated(
   const maximumRows = Math.min(requestedMaximum, MAX_PAGINATED_SEARCH_ANALYTICS_ROWS);
 
   const rows: SearchAnalyticsRow[] = [];
+  const seenDimensionTuples = new Set<string>();
   let startRow = body.startRow ?? 0;
   const lastPossibleStartRow = startRow +
     Math.floor((maximumRows - 1) / SEARCH_ANALYTICS_PAGE_SIZE) * SEARCH_ANALYTICS_PAGE_SIZE;
@@ -1285,6 +1314,11 @@ export async function querySearchAnalyticsPaginated(
     throw new Error('Search Analytics pagination startRow window exceeds the nonnegative 32-bit limit.');
   }
   let pagesFetched = 0;
+  let observedAggregationType: string | undefined;
+  const result = (localLimitReached: boolean): PaginatedSearchAnalyticsResult => ({
+    rows, pagesFetched, localLimitReached,
+    ...(observedAggregationType === undefined ? {} : { responseAggregationType: observedAggregationType }),
+  });
 
   while (rows.length < maximumRows) {
     const requestedRows = Math.min(
@@ -1299,18 +1333,38 @@ export async function querySearchAnalyticsPaginated(
     pagesFetched += 1;
 
     const acceptedRows = page.rows.slice(0, requestedRows);
+    const aggregationType = page.responseAggregationType;
+    // Concrete aggregation modes calculate metrics differently. Never combine
+    // contradictory observations; an empty probe contributes no metric rows.
+    if (acceptedRows.length > 0 && aggregationType !== undefined && aggregationType !== 'auto') {
+      if (observedAggregationType !== undefined && observedAggregationType !== aggregationType) {
+        throw new Error('Search Analytics returned inconsistent response aggregation across pages; no combined results are available.');
+      }
+      observedAggregationType = aggregationType;
+    }
+    // A repeated grouped row can double count metrics or overwrite a comparison
+    // baseline. Preserve tuple boundaries and do not guess which row is correct.
+    if (body.dimensions.length > 0) {
+      for (const row of acceptedRows) {
+        const tuple = JSON.stringify(row.keys);
+        if (seenDimensionTuples.has(tuple)) {
+          throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+        }
+        seenDimensionTuples.add(tuple);
+      }
+    }
     rows.push(...acceptedRows);
     if (page.rows.length < requestedRows) {
-      return { rows, pagesFetched, localLimitReached: false };
+      return result(false);
     }
     if (rows.length >= maximumRows || page.rows.length > requestedRows) {
-      return { rows, pagesFetched, localLimitReached: true };
+      return result(true);
     }
 
     startRow += requestedRows;
   }
 
-  return { rows, pagesFetched, localLimitReached: true };
+  return result(true);
 }
 
 export async function addSite(
@@ -1426,6 +1480,10 @@ export async function getSitemap(
   const entry: unknown = await readBoundedGoogleSuccessJson(resp);
   if (!isSitemapEntry(entry)) {
     throw new Error('Google Search Console sitemaps.get response contains invalid sitemap data.');
+  }
+  if (entry.path !== feedpath) {
+    // The submitted feed URL is the resource identity, not the property host.
+    throw new Error('Google Search Console sitemaps.get response does not match the requested sitemap.');
   }
   return normalizeSitemap(entry);
 }
@@ -2355,17 +2413,20 @@ export async function checkIndexingEligibility(
 }
 
 function hasRobotsNoindexMeta(html: string): boolean {
-  // HTML permits an omitted </head>, so stop at </head>, <body>, or EOF.
-  const head = /<head\b[^>]*>([\s\S]*?)(?:<\/head\s*>|<body\b|$)/i.exec(
-    stripInertHtml(html),
-  )?.[1];
+  const activeHtml = stripInertHtml(html);
+  // HTML also permits an omitted <head> start tag when metadata comes first.
+  // Only accept leading active meta elements; do not promote body markup.
+  const head = /<head\b[^>]*>([\s\S]*?)(?:<\/head\s*>|<body\b|$)/i.exec(activeHtml)?.[1]
+    ?? /^(?:\s*<!doctype\b[^>]*>)?\s*(?:<html\b[^>]*>)?\s*((?:<meta\b[^>]*>\s*)+)/i.exec(activeHtml)?.[1];
   if (!head) return false;
 
   const metaPattern = /<meta\b([^>]*)>/gi;
   let match: RegExpExecArray | null;
   while ((match = metaPattern.exec(head)) !== null) {
     const name = htmlAttribute(match[1], 'name')?.trim().toLowerCase();
-    if (name !== 'robots') continue;
+    // Googlebot-specific noindex also blocks ordinary Google web results;
+    // googlebot-news alone does not establish that removal precondition.
+    if (name !== 'robots' && name !== 'googlebot') continue;
     const content = htmlAttribute(match[1], 'content')?.trim().toLowerCase();
     if (!content) continue;
     const directives = content.split(/[\s,]+/).filter(Boolean);
@@ -2512,6 +2573,10 @@ async function publishIndexingNotification(
   }
   const root = asUnknownRecord(receipt);
   const metadata = asUnknownRecord(root?.urlNotificationMetadata);
+  const returnedUrls = [root?.url, metadata?.url, asUnknownRecord(metadata?.latestUpdate)?.url, asUnknownRecord(metadata?.latestRemove)?.url];
+  if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
+    return unverifiedReceipt;
+  }
   // Preserve the direct UrlNotification shape accepted by existing clients.
   const directNotification = root &&
     typeof root.url === 'string' && root.url.trim().length > 0 &&
@@ -2604,6 +2669,10 @@ export async function getIndexingNotificationMetadata(
       !isOptionalIndexingNotification(metadata.latestUpdate) ||
       !isOptionalIndexingNotification(metadata.latestRemove)) {
     throw new Error('Google Indexing metadata response contains invalid notification data.');
+  }
+  const returnedUrls = [metadata.url, asUnknownRecord(metadata.latestUpdate)?.url, asUnknownRecord(metadata.latestRemove)?.url];
+  if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
+    throw new Error('Google Indexing metadata response contains mismatched URL identity.');
   }
   return data as IndexingNotificationMetadata;
 }

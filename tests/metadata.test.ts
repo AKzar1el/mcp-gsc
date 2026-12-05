@@ -38,6 +38,8 @@ const testsReadmeSource = readFileSync(resolve(projectRoot, 'tests/README.md'), 
 const rootMcpConfig = readFileSync(resolve(projectRoot, '.mcp.json'), 'utf8');
 const cursorMcpConfig = readFileSync(resolve(projectRoot, 'mcp.json'), 'utf8');
 const windsurfSource = readFileSync(resolve(projectRoot, 'docs/windsurf.md'), 'utf8');
+const visibilityIncidentSource = readFileSync(resolve(projectRoot, 'docs/visibility-incident-investigation.md'), 'utf8');
+const agencyWorkflowSource = readFileSync(resolve(projectRoot, 'docs/agency-weekly-report-example.md'), 'utf8');
 const ciWorkflowSource = readFileSync(resolve(projectRoot, '.github/workflows/ci.yml'), 'utf8');
 const cursorSkills = [
   {
@@ -95,6 +97,41 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
     /Add to Cursor[\s\S]*installs the MCP connection only/i,
     'README must not imply that the MCP deeplink installs the full Cursor plugin skills',
   );
+});
+test('visibility incident playbook links supported prompts and preserves read-only evidence boundaries', () => {
+  assert.match(readmeSource, /\[read-only visibility incident playbook\]\(docs\/visibility-incident-investigation\.md\)/);
+
+  const documentedPrompts = [...visibilityIncidentSource.matchAll(/`(gsc-[a-z-]+)`/g)]
+    .map((match) => match[1]);
+  assert.ok(documentedPrompts.length >= 6, 'playbook must expose a useful set of existing workflows');
+  for (const prompt of new Set(documentedPrompts)) {
+    assert.ok(indexSource.includes(`'${prompt}'`), `playbook references an unknown prompt: ${prompt}`);
+  }
+
+  for (const guardrail of [
+    'Missing days are **unknown, not zero**',
+    'same property, surface and Google-side filters',
+    'Do not call `indexing.request`, `indexing.remove`',
+    'normal quotas',
+  ]) {
+    assert.ok(visibilityIncidentSource.includes(guardrail), `incident playbook lost guardrail: ${guardrail}`);
+  }
+});
+test('agency reporting walkthrough uses existing read-only tools and keeps client data in review', () => {
+  assert.match(readmeSource, /\[Copy a read-only weekly client-brief workflow\]\(docs\/agency-weekly-report-example\.md\)/);
+  for (const toolName of ['server.capabilities', 'sites.list', 'reports.weekly_digest', 'analytics.query']) {
+    assert.ok(indexSource.includes(`'${toolName}'`), `agency walkthrough references missing tool: ${toolName}`);
+    assert.ok(agencyWorkflowSource.includes(`\`${toolName}\``) || agencyWorkflowSource.includes(toolName),
+      `agency walkthrough omits ${toolName}`);
+  }
+  for (const guardrail of [
+    'GSC_ACCESS_MODE=readonly', 'exact', 'Pacific Time', 'missing rows',
+    'human review', 'Do not email, share, publish', 'same', 'normal',
+  ]) {
+    assert.ok(agencyWorkflowSource.includes(guardrail), `agency walkthrough lost safeguard: ${guardrail}`);
+  }
+  assert.ok(!agencyWorkflowSource.includes('sample clicks:'),
+    'agency walkthrough must not fabricate an observed client metric');
 });
 test('package release versions remain aligned across machine-readable metadata', () => {
   const expectedVersion = packageJson.version;
@@ -1066,6 +1103,31 @@ test('agency report follow-ups preserve weekly digest device and section scope',
   assert.match(guide, /never compare device-scoped totals with all-device totals/i);
 });
 
+test('agency reporting exposes exact-page digest and scope-preserving comparison instructions', () => {
+  const guide = readFileSync(resolve(projectRoot, 'docs/agency-weekly-reporting.md'), 'utf8');
+  const catalog = indexSource.split("name: 'reports.weekly_digest'")[1]?.split('\n  },')[0] ?? '';
+  assert.match(catalog, /page_url/);
+  assert.match(guide, /Optional exact-page report:/);
+  assert.match(guide, /page_url: "https:\/\/blog\.example\.com\/pricing"/);
+  assert.match(guide, /"dimension":"page","operator":"equals","expression":"https:\/\/blog\.example\.com\/pricing"/);
+  assert.match(guide, /case-sensitive/);
+  assert.match(guide, /Never replace the exact page filter with `page_contains`/);
+});
+
+test('agency reporting keeps exact-query scope in follow-ups and client review', () => {
+  const guide = readFileSync(resolve(projectRoot, 'docs/agency-weekly-reporting.md'), 'utf8');
+  const example = guide.match(/For the exact-query example[^\r\n]*\r?\n\r?\n```json\r?\n([^\r\n]+)\r?\n```/)?.[1];
+  assert.ok(example, 'guide must include a copyable exact-query filter group');
+  assert.deepEqual(JSON.parse(example), [{
+    groupType: 'and',
+    filters: [{ dimension: 'query', operator: 'equals', expression: 'Technical SEO' }],
+  }]);
+  assert.match(guide, /\| Report scope \|[^\n]*exact query/);
+  const checklist = guide.split('## Acceptance checklist')[1] ?? '';
+  assert.match(checklist, /`query`[^\n]*case-sensitive/);
+  assert.match(checklist, /exact-query[^\n]*`analytics\.query`/);
+});
+
 test('weekly digest country scope is discoverable and documented as ISO alpha-3', () => {
   const catalog = indexSource.split("name: 'reports.weekly_digest'")[1]?.split('\n  },')[0] ?? '';
   const registration = indexSource.match(/this\.server\.registerTool\(\s*'reports\.weekly_digest'([\s\S]*?)outputSchema:/)?.[1] ?? '';
@@ -1073,7 +1135,10 @@ test('weekly digest country scope is discoverable and documented as ISO alpha-3'
   const digestReadmeRow = readmeSource.split('**`reports.weekly_digest`**')[1]?.split('\n')[0] ?? '';
   assert.match(catalog, /country/);
   assert.match(registration, /country:\s*z\.string/);
-  assert.match(indexSource, /device,\s*query_contains,\s*country,\s*\);\s*return toolResponse/);
+  assert.match(indexSource, /const markdown = await generateWeeklyDigest\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*\);/);
+  assert.match(registration, /countries:\s*z\.array/);
+  assert.match(registration, /devices:\s*z\.array/);
+  assert.match(readmeSource, /weekly reports, `reports\.weekly_digest` also accepts `countries`/);
   assert.match(digestReadmeRow, /country/);
   assert.match(guide, /ISO 3166-1 alpha-3/);
   assert.match(guide, /country filter/i);
@@ -1088,10 +1153,10 @@ test('capabilities catalog advertises supported insight filters and weekly repor
   for (const [toolName, filters] of [
     ['insights.page_queries', ['query_contains', 'country', 'device']],
     ['insights.query_pages', ['page_contains', 'country', 'device']],
-    ['insights.quick_wins', ['page_contains', 'query_contains', 'country', 'device']],
+    ['insights.quick_wins', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
     ['insights.cannibalization', ['page_contains', 'query_contains', 'country', 'device']],
-    ['insights.content_decay', ['page_contains', 'query_contains', 'country', 'device']],
-    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'query_contains']],
+    ['insights.content_decay', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
+    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'devices', 'country', 'countries', 'query_contains']],
   ] as const) {
     const entry = catalog.split(`name: '${toolName}'`)[1]?.split('\n  },')[0] ?? '';
     assert.match(entry, /description:/, `${toolName} must have a capabilities description`);
@@ -1152,9 +1217,20 @@ test('exact page/query drilldowns offer opt-in preliminary data without changing
 });
 
 test('direct page and query drilldowns advertise optional device scope', () => {
-  assert.equal((indexSource.match(/device:\s*DIRECT_INSIGHT_DEVICE_SCHEMA/g) ?? []).length, 2);
+  const registrations = [...indexSource.matchAll(/this\.server\.registerTool\(\s*'insights\.(?:page_queries|query_pages)'([\s\S]*?)outputSchema:/g)];
+  assert.equal(registrations.length, 2);
+  for (const [, registration] of registrations) {
+    assert.match(registration, /device:\s*DIRECT_INSIGHT_DEVICE_SCHEMA/);
+  }
   assert.match(indexSource, /const DIRECT_INSIGHT_DEVICE_SCHEMA[\s\S]*?desktop[\s\S]*?mobile[\s\S]*?tablet/);
   assert.match(readmeSource, /Both accept optional .*device/);
+});
+
+test('search-visible page discovery advertises optional market and device scopes', () => {
+  const registration = indexSource.match(/this\.server\.registerTool\(\s*'indexing\.list_pages'([\s\S]*?)outputSchema:/)?.[1] ?? '';
+  assert.match(registration, /country:\s*DIRECT_INSIGHT_COUNTRY_SCHEMA/);
+  assert.match(registration, /device:\s*DIRECT_INSIGHT_DEVICE_SCHEMA/);
+  assert.match(readmeSource, /To distinguish visitors in Germany on mobile/);
 });
 
 test('content decay country scope is discoverable, validated and not confused with page language', () => {
@@ -1166,6 +1242,15 @@ test('content decay country scope is discoverable, validated and not confused wi
   assert.match(readmeSource, /For `insights\.content_decay`, optional `country` scopes[^\n]*searcher/i);
 });
 
+test('content decay exact page is discoverable and property-validated before Google reads', () => {
+  const schema = readFileSync(resolve(projectRoot, 'src/content-decay-schema.ts'), 'utf8');
+  const registration = indexSource.match(/this\.server\.registerTool\(\s*'insights\.content_decay'([\s\S]*?)outputSchema:/)?.[1] ?? '';
+  assert.match(schema, /CONTENT_DECAY_PAGE_URL_SCHEMA/);
+  assert.match(registration, /page_url:\s*CONTENT_DECAY_PAGE_URL_SCHEMA/);
+  assert.match(indexSource, /const CONTENT_DECAY_OUTPUT_SCHEMA = \{[\s\S]*?page_url:\s*z\.string\(\)\.nullable\(\)/);
+  assert.match(readmeSource, /For `insights\.content_decay`, optional `page_url`/);
+});
+
 test('content decay device scope is discoverable and consistent between comparison periods', () => {
   const registration = indexSource.match(/this\.server\.registerTool\(\s*'insights\.content_decay'([\s\S]*?)outputSchema:/)?.[1] ?? '';
   assert.match(registration, /device:\s*CONTENT_DECAY_DEVICE_SCHEMA/);
@@ -1173,6 +1258,18 @@ test('content decay device scope is discoverable and consistent between comparis
   assert.match(schema, /CONTENT_DECAY_DEVICE_SCHEMA/);
   assert.match(schema, /desktop.*mobile.*tablet/);
   assert.match(readmeSource, /For `insights\.content_decay`, optional `device` selects/);
+});
+
+test('content decay exposes bounded distinct country/device lists and truthful combined scope', () => {
+  const schema = readFileSync(resolve(projectRoot, 'src/content-decay-schema.ts'), 'utf8');
+  const registration = indexSource.match(/this\.server\.registerTool\(\s*'insights\.content_decay'([\s\S]*?)outputSchema:/)?.[1] ?? '';
+  assert.match(schema, /CONTENT_DECAY_COUNTRIES_SCHEMA[\s\S]*?\.min\(1\)\.max\(10\)/);
+  assert.match(schema, /CONTENT_DECAY_DEVICES_SCHEMA[\s\S]*?\.min\(1\)\.max\(3\)/);
+  assert.match(registration, /countries:\s*CONTENT_DECAY_COUNTRIES_SCHEMA/);
+  assert.match(registration, /devices:\s*CONTENT_DECAY_DEVICES_SCHEMA/);
+  assert.match(indexSource, /const CONTENT_DECAY_OUTPUT_SCHEMA = \{[\s\S]*?countries:\s*z\.array/);
+  assert.match(indexSource, /const CONTENT_DECAY_OUTPUT_SCHEMA = \{[\s\S]*?devices:\s*z\.array/);
+  assert.match(readmeSource, /For `insights\.content_decay`, optional `countries` and `devices`/);
 });
 
 test('content decay advertises an optional finalized historical comparison end date', () => {

@@ -10,6 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 import { encryptToken, decryptToken } from '../src/crypto';
 import {
   assertDateNotInFuture,
@@ -22,12 +23,14 @@ import {
 import {
   CONTENT_DECAY_COMPARE_DAYS_SCHEMA,
   CONTENT_DECAY_PAGE_CONTAINS_SCHEMA,
+  CONTENT_DECAY_PAGE_URL_SCHEMA,
   CONTENT_DECAY_QUERY_CONTAINS_SCHEMA,
 } from '../src/content-decay-schema';
 import { resolveWeeklyDigestEndDate, weeklyDigestAnalyticsRequestCount } from '../src/digest';
 import { INDEXED_PAGES_START_ROW_SCHEMA, resolveIndexedPagesDateRange } from '../src/indexed-pages-range';
 import { SEARCH_ANALYTICS_START_ROW_SCHEMA } from '../src/result-bounds';
 import { createQuickWinsInputSchema } from '../src/quick-wins-schema';
+import { EXACT_PAGE_URL_SCHEMA, PRESERVED_URL_SCHEMA } from '../src/exact-page-url-schema';
 import { SITEMAP_URL_SCHEMA } from '../src/sitemap-url-schema';
 import { URL_INSPECTION_LANGUAGE_CODE_SCHEMA } from '../src/url-inspection-language-schema';
 import {
@@ -38,7 +41,10 @@ import {
   CANNIBALIZATION_MIN_IMPRESSIONS_SCHEMA,
   CANNIBALIZATION_MIN_PAGE_PERCENTAGE_SCHEMA,
   CANNIBALIZATION_COUNTRY_SCHEMA,
+  CANNIBALIZATION_COUNTRIES_SCHEMA,
+  CANNIBALIZATION_DEVICES_SCHEMA,
   CANNIBALIZATION_QUERY_CONTAINS_SCHEMA,
+  CANNIBALIZATION_QUERY_SCHEMA,
 } from '../src/cannibalization-schema';
 import {
   buildAuthUrl,
@@ -190,6 +196,23 @@ test('Search Console property schema rejects malformed and unsupported identifie
   }
 });
 
+test('Search Console property identifiers reject raw control characters without normalizing them', () => {
+  for (const codepoint of [0x00, 0x01, 0x0e, 0x1f, 0x7f, 0x80, 0x85, 0x9f]) {
+    const character = String.fromCodePoint(codepoint);
+    for (const property of [
+      `https://example.com/path${character}/`,
+      `sc-domain:exa${character}mple.com`,
+    ]) {
+      assert.equal(SEARCH_CONSOLE_PROPERTY_SCHEMA.safeParse(property).success, false, `U+${codepoint.toString(16)}`);
+      assert.equal(classifySearchConsolePropertyIdentifier(property), 'undocumented');
+    }
+  }
+
+  for (const valid of ['https://example.com/path%00/', 'https://example.com/path%C2%85/', 'sc-domain:bücher.example']) {
+    assert.equal(SEARCH_CONSOLE_PROPERTY_SCHEMA.safeParse(valid).success, true, valid);
+  }
+});
+
 test('Search Console property classifier distinguishes documented API forms without guessing platform-property identifiers', () => {
   assert.equal(classifySearchConsolePropertyIdentifier('sc-domain:example.com'), 'domain');
   assert.equal(classifySearchConsolePropertyIdentifier('sc-domain:example..com'), 'undocumented');
@@ -296,6 +319,74 @@ test('weekly digest ranks impression-only queries by net growth, not current imp
   const lowerGrowth = moversSection.indexOf('**"gain\\-96"**');
   assert.ok(higherGrowth >= 0 && lowerGrowth >= 0, 'both impression movers are reported');
   assert.ok(higherGrowth < lowerGrowth, '98 new impressions must rank ahead of 96');
+});
+
+test('weekly digest rejects duplicate current or previous query rows rather than emitting contradictory movers', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  for (const duplicatePrevious of [false, true]) {
+    let calls = 0;
+    await withMockFetch(
+      (_url, init) => {
+        calls += 1;
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        const previous = body.startDate === '2026-09-07';
+        const dimension = body.dimensions[0];
+        const row = { ...(dimension ? { keys: [dimension === 'page' ? 'https://example.com/' : 'seo'] } : {}),
+          clicks: 50, impressions: 200, ctr: 0.25, position: 5 };
+        return json(200, { rows: dimension === 'query' && previous === duplicatePrevious
+          ? [{ ...row, clicks: 100, ctr: 0.5 }, { ...row, clicks: 10, ctr: 0.05 }]
+          : [row] });
+      },
+      () => assert.rejects(generateWeeklyDigest(
+        { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+        'sc-domain:example.com', '2026-09-20', undefined, '2026-09-24',
+      ), /duplicate dimension tuple/i),
+    );
+    assert.equal(calls, 5, 'the guard must not introduce additional provider calls');
+  }
+});
+
+test('weekly digest withholds comparisons for inconsistent concrete aggregation modes', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  const cases: Array<{ group: 'totals' | 'queries'; current: string; previous?: string; rejects: boolean; emptyPrevious?: boolean }> = [
+    { group: 'totals', current: 'byPage', previous: 'byProperty', rejects: true },
+    { group: 'queries', current: 'byProperty', previous: 'byPage', rejects: true },
+    { group: 'totals', current: 'byProperty', previous: 'byProperty', rejects: false },
+    { group: 'queries', current: 'byPage', previous: undefined, rejects: false },
+    { group: 'totals', current: 'auto', previous: 'byPage', rejects: false },
+    { group: 'queries', current: 'byProperty', previous: 'byPage', rejects: false, emptyPrevious: true },
+  ];
+  for (const scenario of cases) {
+    let calls = 0;
+    await withMockFetch(
+      (_url, init) => {
+        calls += 1;
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        const previous = body.startDate === '2026-09-07';
+        const dimension = body.dimensions[0];
+        const group = dimension === 'query' ? 'queries' : 'totals';
+        const mode = dimension === 'page' ? 'byPage'
+          : group === scenario.group ? (previous ? scenario.previous : scenario.current) : 'byProperty';
+        return json(200, {
+          responseAggregationType: mode,
+          rows: previous && dimension === 'query' && scenario.emptyPrevious ? [] : [{ ...(dimension ? { keys: [dimension === 'page' ? 'https://example.com/' : 'seo'] } : {}),
+            clicks: previous ? 1 : 2, impressions: 10, ctr: previous ? 0.1 : 0.2, position: 5 }],
+        });
+      },
+      async () => {
+        const report = generateWeeklyDigest(
+          { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+          'sc-domain:example.com', '2026-09-20', undefined, '2026-09-24',
+        );
+        if (scenario.rejects) {
+          await assert.rejects(report, new RegExp(`inconsistent response aggregation.*${scenario.group}`, 'i'));
+        } else {
+          assert.match(await report, /Quick numbers/);
+        }
+      },
+    );
+    assert.equal(calls, 5, 'the guard must not introduce any additional provider calls');
+  }
 });
 
 test('content decay comparison days fit both periods within Search Console history', () => {
@@ -411,11 +502,32 @@ test('cannibalization query substring is optional, bounded, and trimmed before q
   }
 });
 
+test('cannibalization exact query preserves case and whitespace and rejects blank or oversized input', () => {
+  assert.equal(CANNIBALIZATION_QUERY_SCHEMA.parse(undefined), undefined);
+  assert.equal(CANNIBALIZATION_QUERY_SCHEMA.parse(' Technical SEO '), ' Technical SEO ');
+  for (const value of ['', '   ', 'x'.repeat(241), 17]) {
+    assert.equal(CANNIBALIZATION_QUERY_SCHEMA.safeParse(value).success, false);
+  }
+});
+
 test('cannibalization searcher-country scope is optional, trimmed, and limited to alpha-3 shape', () => {
   assert.equal(CANNIBALIZATION_COUNTRY_SCHEMA.safeParse(undefined).success, true);
   assert.equal(CANNIBALIZATION_COUNTRY_SCHEMA.safeParse('  deu  ').data, 'deu');
   for (const value of ['DE', 'DEUT', '12A', 'D-E', '']) {
     assert.equal(CANNIBALIZATION_COUNTRY_SCHEMA.safeParse(value).success, false);
+  }
+});
+
+test('cannibalization combined-market selectors are bounded, distinct and keep single scope optional', () => {
+  assert.deepEqual(CANNIBALIZATION_COUNTRIES_SCHEMA.parse([' deu ', 'USA']), ['deu', 'USA']);
+  assert.deepEqual(CANNIBALIZATION_DEVICES_SCHEMA.parse(['mobile', 'desktop']), ['mobile', 'desktop']);
+  assert.equal(CANNIBALIZATION_COUNTRIES_SCHEMA.safeParse(undefined).success, true);
+  assert.equal(CANNIBALIZATION_DEVICES_SCHEMA.safeParse(undefined).success, true);
+  for (const invalid of [[], ['DEU', 'deu'], ['DE'], Array(11).fill('USA')]) {
+    assert.equal(CANNIBALIZATION_COUNTRIES_SCHEMA.safeParse(invalid).success, false);
+  }
+  for (const invalid of [[], ['desktop', 'desktop'], ['watch'], Array(4).fill('mobile')]) {
+    assert.equal(CANNIBALIZATION_DEVICES_SCHEMA.safeParse(invalid).success, false);
   }
 });
 
@@ -452,6 +564,81 @@ test('quick win thresholds require valid impressions and position ranges', () =>
   assert.equal(schema.safeParse({ ...baseInput, country: '  svn  ' }).success, true);
   for (const country of ['DE', 'DEUT', '123', 'D-E']) {
     assert.equal(schema.safeParse({ ...baseInput, country }).success, false);
+  }
+});
+
+test('quick wins accepts bounded distinct multi-market selectors without mixing singular filters', () => {
+  const schema = createQuickWinsInputSchema();
+  const base = { site_url: 'sc-domain:example.com', start_date: '2026-01-01', end_date: '2026-01-31' };
+  assert.equal(schema.safeParse({ ...base, countries: ['deu', 'usa'], devices: ['mobile', 'desktop'] }).success, true);
+  assert.equal(schema.safeParse({ ...base, countries: ['DEU', 'deu'] }).success, false);
+  assert.equal(schema.safeParse({ ...base, countries: Array(11).fill('DEU') }).success, false);
+  assert.equal(schema.safeParse({ ...base, devices: ['mobile', 'mobile'] }).success, false);
+  assert.equal(schema.safeParse({ ...base, countries: ['DEU'], country: 'USA' }).success, false);
+  assert.equal(schema.safeParse({ ...base, devices: ['mobile'], device: 'tablet' }).success, false);
+  assert.equal(schema.safeParse({ ...base, countries: ['DE'] }).success, false);
+  assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/guide' }).success, true);
+  assert.equal(schema.safeParse({ ...base, page_url: 'not-a-url' }).success, false);
+  assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/guide', page_contains: '/de/' }).success, false);
+});
+
+test('quick wins preserves exact query text and rejects competing query selectors', () => {
+  const schema = createQuickWinsInputSchema();
+  const base = { site_url: 'sc-domain:example.com', start_date: '2026-01-01', end_date: '2026-01-31' };
+  assert.equal(schema.parse({ ...base, query: 'Technical SEO' }).query, 'Technical SEO');
+  assert.equal(schema.safeParse({ ...base, query: 'Technical SEO', query_contains: 'seo' }).success, false);
+  for (const query of ['', '   ', 'a'.repeat(241)]) {
+    assert.equal(schema.safeParse({ ...base, query }).success, false);
+  }
+});
+
+test('quick wins rejects raw exact-page URL whitespace instead of trimming the caller input', () => {
+  const schema = createQuickWinsInputSchema();
+  const base = { site_url: 'sc-domain:example.com', start_date: '2026-01-01', end_date: '2026-01-31' };
+  assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/guide' }).success, true);
+  assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/my%20guide' }).success, true);
+  for (const page_url of [
+    ' https://example.com/de/guide',
+    'https://example.com/de/guide ',
+    '\thttps://example.com/de/guide',
+    'https://example.com/de/guide\n',
+    'https://example.com/de\\guide',
+  ]) {
+    assert.equal(schema.safeParse({ ...base, page_url }).success, false, JSON.stringify(page_url));
+  }
+});
+
+test('shared exact-page filters reject normalization-prone raw inputs across reporting schemas', () => {
+  for (const pageUrl of [
+    ' https://example.com/de/guide',
+    'https://example.com/de/guide ',
+    'https://example.com/de/guide\t',
+    'https://example.com/de\\guide',
+  ]) {
+    assert.equal(EXACT_PAGE_URL_SCHEMA.safeParse(pageUrl).success, false, JSON.stringify(pageUrl));
+    assert.equal(CONTENT_DECAY_PAGE_URL_SCHEMA.safeParse(pageUrl).success, false, JSON.stringify(pageUrl));
+  }
+  const exact = 'https://example.com/de/my%20guide';
+  assert.equal(EXACT_PAGE_URL_SCHEMA.parse(exact), exact);
+  assert.equal(CONTENT_DECAY_PAGE_URL_SCHEMA.parse(exact), exact);
+});
+
+test('exact-page JSON Schema remains usable by clients compiling patterns without Unicode flags', () => {
+  const descriptor = z.toJSONSchema(PRESERVED_URL_SCHEMA);
+  const validPages = ['https://example.com/de/guide', 'https://example.com/de/my%20guide'];
+  for (const url of validPages) {
+    assert.equal(PRESERVED_URL_SCHEMA.safeParse(url).success, true);
+    if (typeof descriptor.pattern === 'string') {
+      assert.equal(new RegExp(descriptor.pattern).test(url), true, 'MCP clients must not reject valid URL inputs');
+    }
+  }
+  for (const url of [
+    'https://example.com/de\\guide',
+    'https://example.com/de/my guide',
+    'https://example.com/de/\u0085',
+    'https://example.com/de/\u00a0',
+  ]) {
+    assert.equal(PRESERVED_URL_SCHEMA.safeParse(url).success, false, JSON.stringify(url));
   }
 });
 
@@ -1977,6 +2164,27 @@ test('Search Analytics request validation accepts a ten-day hourly window', () =
       dataState: 'hourly_all',
       type: 'web',
       aggregationType: 'auto',
+    }),
+  );
+});
+
+test('Search Analytics hourly window rejects a long span across years 0099 and 0100', () => {
+  const hourly = {
+    startDate: '0099-12-31',
+    endDate: '0100-01-20',
+    dimensions: ['hour'] as const,
+    rowLimit: 100,
+    dataState: 'hourly_all' as const,
+  };
+  assert.throws(
+    () => assertSearchAnalyticsQueryCompatible({ ...hourly, dimensions: [...hourly.dimensions] }),
+    /hourly queries support at most 10 inclusive calendar days/,
+  );
+  assert.doesNotThrow(() =>
+    assertSearchAnalyticsQueryCompatible({
+      ...hourly,
+      endDate: '0100-01-09',
+      dimensions: [...hourly.dimensions],
     }),
   );
 });

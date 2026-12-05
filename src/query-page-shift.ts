@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isValidCalendarDate } from './date-validation';
 import {
+  assertComparableSearchAnalyticsAggregation,
   querySearchAnalytics,
   type SearchAnalyticsQuery,
   type SearchAnalyticsRow,
@@ -179,6 +180,8 @@ export async function fetchShiftSource(
   }
   const rows: SearchAnalyticsRow[] = [];
   const aggregations = new Set<string>();
+  const seenDimensionTuples = new Set<string>();
+  let observedAggregationType: string | undefined;
   let pagesFetched = 0;
   let shortPage = false;
   let lastPageFull = false;
@@ -187,8 +190,26 @@ export async function fetchShiftSource(
       ...query, rowLimit: rowsPerPage, startRow: page * rowsPerPage,
     }, beforeRetry);
     pagesFetched += 1;
+    const mode = result.responseAggregationType;
+    if (result.rows.length && mode) {
+      if (mode !== 'auto') {
+        if (observedAggregationType !== undefined && observedAggregationType !== mode) {
+          throw new Error('Search Analytics returned inconsistent response aggregation across pages; no combined results are available.');
+        }
+        observedAggregationType = mode;
+      }
+      aggregations.add(mode);
+    }
+    if (query.dimensions.length > 0) {
+      for (const row of result.rows) {
+        const tuple = JSON.stringify(row.keys);
+        if (seenDimensionTuples.has(tuple)) {
+          throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+        }
+        seenDimensionTuples.add(tuple);
+      }
+    }
     rows.push(...result.rows);
-    if (result.responseAggregationType) aggregations.add(result.responseAggregationType);
     lastPageFull = result.rows.length === rowsPerPage;
     if (!lastPageFull) {
       shortPage = true;
@@ -246,7 +267,20 @@ function observedMap(rows: SearchAnalyticsRow[], dimension: ShiftDimension) {
 function keyOrder(a: { keys: string[] }, b: { keys: string[] }): number {
   return JSON.stringify(a.keys).localeCompare(JSON.stringify(b.keys));
 }
+function comparableSource(source: ShiftSource) {
+  const modes = [...new Set(source.aggregation_types.filter(mode => mode !== 'auto'))];
+  if (source.rows.length && modes.length > 1) {
+    throw new Error('Search Analytics returned inconsistent response aggregation across pages; no combined results are available.');
+  }
+  return {
+    rows: source.rows,
+    pagesFetched: source.pages_fetched,
+    localLimitReached: source.local_page_cap_reached,
+    ...(source.rows.length && modes.length === 1 ? { responseAggregationType: modes[0] } : {}),
+  };
+}
 function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays: number, rankLimit: number, minImpressions: number) {
+  assertComparableSearchAnalyticsAggregation(comparableSource(input.earlier), comparableSource(input.later));
   const before = observedMap(input.earlier.rows, input.dimension);
   const after = observedMap(input.later.rows, input.dimension);
   const excluded = new Set([...before.ambiguous, ...after.ambiguous]);
@@ -402,7 +436,7 @@ export function buildShiftReport(input: {
     },
     analyses,
     output_byte_limit_reached: false,
-    evidence_boundary: 'Measured changes use only exact dimension tuples observed in both bounded Search Analytics periods; omitted or ambiguous keys are never imputed as zero. Query, page and query-page samples overlap and MUST NOT be summed. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
+    evidence_boundary: 'Measured changes use only exact dimension tuples observed in both bounded Search Analytics periods; omitted or ambiguous keys are never imputed as zero. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
     hypotheses: [
       'Worsening average position on matched returned keys could contribute to lower visibility; it is not proof of ranking causation or a live rank.',
       'Differences in earlier-only/later-only returned keys indicate changed observed sample composition, not verified appearances, disappearances or deindexing.',

@@ -266,3 +266,37 @@ test('long synthetic keys trigger bounded response without silently claiming com
   assert.equal(result.analyses[0].observed_keys.common, 15);
   assert.equal(result.analyses[0].rankings_truncated, true);
 });
+
+test('provider pagination rejects a duplicate dimension tuple across pages', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ rows: [row(['repeat'], 1, 10, 2), row(['other'], 1, 10, 3)], responseAggregationType: 'byProperty' });
+  try {
+    await assert.rejects(() => fetchShiftSource('synthetic-token', 'sc-domain:example.test', {
+      startDate: '2026-10-01', endDate: '2026-10-02', dimensions: ['query'], type: 'web', dataState: 'final',
+    }, 2, 2, async () => {}), /duplicate dimension tuple/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('provider pagination rejects incompatible aggregation modes but ignores an empty probe', async () => {
+  const originalFetch = globalThis.fetch;
+  const query = { startDate: '2026-10-01', endDate: '2026-10-02', dimensions: ['query'] as const, type: 'web' as const, dataState: 'final' as const };
+  const sourceQuery = { ...query, dimensions: [...query.dimensions] };
+  let emptyProbe = false;
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { startRow: number };
+    return Response.json({ rows: body.startRow ? (emptyProbe ? [] : [row(['third'], 1, 10, 3)]) : [row(['first'], 1, 10, 2), row(['second'], 2, 10, 4)], responseAggregationType: body.startRow ? 'byPage' : 'byProperty' });
+  };
+  try {
+    await assert.rejects(() => fetchShiftSource('synthetic-token', 'sc-domain:example.test', sourceQuery, 2, 2, async () => {}), /inconsistent response aggregation across pages/);
+    emptyProbe = true;
+    const result = await fetchShiftSource('synthetic-token', 'sc-domain:example.test', sourceQuery, 2, 2, async () => {});
+    assert.deepEqual(result.aggregation_types, ['byProperty']);
+    assert.equal(result.rows_fetched, 2);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('period comparisons reject contradictory concrete aggregation modes', () => {
+  const earlier = { ...source([row(['same'], 1, 10, 2)]), aggregation_types: ['byProperty'] };
+  const later = { ...source([row(['same'], 2, 20, 3)]), aggregation_types: ['byPage'] };
+  assert.throws(() => report([{ dimension: 'query', earlier, later }, emptyPageSource]), /inconsistent response aggregation across periods/);
+});
