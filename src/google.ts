@@ -877,6 +877,20 @@ export interface PaginatedSearchAnalyticsResult {
   rows: SearchAnalyticsRow[];
   pagesFetched: number;
   localLimitReached: boolean;
+  /** Concrete aggregation observed on a page contributing rows, if reported. */
+  responseAggregationType?: string;
+}
+
+export function assertComparableSearchAnalyticsAggregation(
+  first: PaginatedSearchAnalyticsResult,
+  second: PaginatedSearchAnalyticsResult,
+): void {
+  const firstMode = first.responseAggregationType;
+  const secondMode = second.responseAggregationType;
+  if (first.rows.length && second.rows.length && firstMode && secondMode
+      && firstMode !== 'auto' && secondMode !== 'auto' && firstMode !== secondMode) {
+    throw new Error('Search Analytics returned inconsistent response aggregation across periods; no comparable results are available.');
+  }
 }
 
 interface SearchAnalyticsPaginationOptions {
@@ -1229,6 +1243,17 @@ export async function querySearchAnalytics(
   if (rows.length > body.rowLimit) {
     throw new Error('Search Analytics response contains invalid rows: requested rowLimit exceeded.');
   }
+  // Grouped rows must be unique by their complete ordered dimension tuple.
+  if (body.dimensions.length > 0) {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const tuple = JSON.stringify(row.keys);
+      if (seen.has(tuple)) {
+        throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+      }
+      seen.add(tuple);
+    }
+  }
   const rawMetadata = data.metadata === undefined ? undefined : asUnknownRecord(data.metadata);
   if ((data.metadata !== undefined && !rawMetadata) ||
       (data.responseAggregationType !== undefined &&
@@ -1280,6 +1305,7 @@ export async function querySearchAnalyticsPaginated(
   const maximumRows = Math.min(requestedMaximum, MAX_PAGINATED_SEARCH_ANALYTICS_ROWS);
 
   const rows: SearchAnalyticsRow[] = [];
+  const seenDimensionTuples = new Set<string>();
   let startRow = body.startRow ?? 0;
   const lastPossibleStartRow = startRow +
     Math.floor((maximumRows - 1) / SEARCH_ANALYTICS_PAGE_SIZE) * SEARCH_ANALYTICS_PAGE_SIZE;
@@ -1288,6 +1314,11 @@ export async function querySearchAnalyticsPaginated(
     throw new Error('Search Analytics pagination startRow window exceeds the nonnegative 32-bit limit.');
   }
   let pagesFetched = 0;
+  let observedAggregationType: string | undefined;
+  const result = (localLimitReached: boolean): PaginatedSearchAnalyticsResult => ({
+    rows, pagesFetched, localLimitReached,
+    ...(observedAggregationType === undefined ? {} : { responseAggregationType: observedAggregationType }),
+  });
 
   while (rows.length < maximumRows) {
     const requestedRows = Math.min(
@@ -1302,18 +1333,38 @@ export async function querySearchAnalyticsPaginated(
     pagesFetched += 1;
 
     const acceptedRows = page.rows.slice(0, requestedRows);
+    const aggregationType = page.responseAggregationType;
+    // Concrete aggregation modes calculate metrics differently. Never combine
+    // contradictory observations; an empty probe contributes no metric rows.
+    if (acceptedRows.length > 0 && aggregationType !== undefined && aggregationType !== 'auto') {
+      if (observedAggregationType !== undefined && observedAggregationType !== aggregationType) {
+        throw new Error('Search Analytics returned inconsistent response aggregation across pages; no combined results are available.');
+      }
+      observedAggregationType = aggregationType;
+    }
+    // A repeated grouped row can double count metrics or overwrite a comparison
+    // baseline. Preserve tuple boundaries and do not guess which row is correct.
+    if (body.dimensions.length > 0) {
+      for (const row of acceptedRows) {
+        const tuple = JSON.stringify(row.keys);
+        if (seenDimensionTuples.has(tuple)) {
+          throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+        }
+        seenDimensionTuples.add(tuple);
+      }
+    }
     rows.push(...acceptedRows);
     if (page.rows.length < requestedRows) {
-      return { rows, pagesFetched, localLimitReached: false };
+      return result(false);
     }
     if (rows.length >= maximumRows || page.rows.length > requestedRows) {
-      return { rows, pagesFetched, localLimitReached: true };
+      return result(true);
     }
 
     startRow += requestedRows;
   }
 
-  return { rows, pagesFetched, localLimitReached: true };
+  return result(true);
 }
 
 export async function addSite(

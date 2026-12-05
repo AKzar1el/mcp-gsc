@@ -44,6 +44,7 @@ import {
   CANNIBALIZATION_COUNTRIES_SCHEMA,
   CANNIBALIZATION_DEVICES_SCHEMA,
   CANNIBALIZATION_QUERY_CONTAINS_SCHEMA,
+  CANNIBALIZATION_QUERY_SCHEMA,
 } from '../src/cannibalization-schema';
 import {
   buildAuthUrl,
@@ -320,6 +321,74 @@ test('weekly digest ranks impression-only queries by net growth, not current imp
   assert.ok(higherGrowth < lowerGrowth, '98 new impressions must rank ahead of 96');
 });
 
+test('weekly digest rejects duplicate current or previous query rows rather than emitting contradictory movers', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  for (const duplicatePrevious of [false, true]) {
+    let calls = 0;
+    await withMockFetch(
+      (_url, init) => {
+        calls += 1;
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        const previous = body.startDate === '2026-09-07';
+        const dimension = body.dimensions[0];
+        const row = { ...(dimension ? { keys: [dimension === 'page' ? 'https://example.com/' : 'seo'] } : {}),
+          clicks: 50, impressions: 200, ctr: 0.25, position: 5 };
+        return json(200, { rows: dimension === 'query' && previous === duplicatePrevious
+          ? [{ ...row, clicks: 100, ctr: 0.5 }, { ...row, clicks: 10, ctr: 0.05 }]
+          : [row] });
+      },
+      () => assert.rejects(generateWeeklyDigest(
+        { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+        'sc-domain:example.com', '2026-09-20', undefined, '2026-09-24',
+      ), /duplicate dimension tuple/i),
+    );
+    assert.equal(calls, 5, 'the guard must not introduce additional provider calls');
+  }
+});
+
+test('weekly digest withholds comparisons for inconsistent concrete aggregation modes', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  const cases: Array<{ group: 'totals' | 'queries'; current: string; previous?: string; rejects: boolean; emptyPrevious?: boolean }> = [
+    { group: 'totals', current: 'byPage', previous: 'byProperty', rejects: true },
+    { group: 'queries', current: 'byProperty', previous: 'byPage', rejects: true },
+    { group: 'totals', current: 'byProperty', previous: 'byProperty', rejects: false },
+    { group: 'queries', current: 'byPage', previous: undefined, rejects: false },
+    { group: 'totals', current: 'auto', previous: 'byPage', rejects: false },
+    { group: 'queries', current: 'byProperty', previous: 'byPage', rejects: false, emptyPrevious: true },
+  ];
+  for (const scenario of cases) {
+    let calls = 0;
+    await withMockFetch(
+      (_url, init) => {
+        calls += 1;
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        const previous = body.startDate === '2026-09-07';
+        const dimension = body.dimensions[0];
+        const group = dimension === 'query' ? 'queries' : 'totals';
+        const mode = dimension === 'page' ? 'byPage'
+          : group === scenario.group ? (previous ? scenario.previous : scenario.current) : 'byProperty';
+        return json(200, {
+          responseAggregationType: mode,
+          rows: previous && dimension === 'query' && scenario.emptyPrevious ? [] : [{ ...(dimension ? { keys: [dimension === 'page' ? 'https://example.com/' : 'seo'] } : {}),
+            clicks: previous ? 1 : 2, impressions: 10, ctr: previous ? 0.1 : 0.2, position: 5 }],
+        });
+      },
+      async () => {
+        const report = generateWeeklyDigest(
+          { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+          'sc-domain:example.com', '2026-09-20', undefined, '2026-09-24',
+        );
+        if (scenario.rejects) {
+          await assert.rejects(report, new RegExp(`inconsistent response aggregation.*${scenario.group}`, 'i'));
+        } else {
+          assert.match(await report, /Quick numbers/);
+        }
+      },
+    );
+    assert.equal(calls, 5, 'the guard must not introduce any additional provider calls');
+  }
+});
+
 test('content decay comparison days fit both periods within Search Console history', () => {
   assert.deepEqual(CONTENT_DECAY_COMPARE_DAYS_SCHEMA.safeParse(1), {
     success: true,
@@ -433,6 +502,14 @@ test('cannibalization query substring is optional, bounded, and trimmed before q
   }
 });
 
+test('cannibalization exact query preserves case and whitespace and rejects blank or oversized input', () => {
+  assert.equal(CANNIBALIZATION_QUERY_SCHEMA.parse(undefined), undefined);
+  assert.equal(CANNIBALIZATION_QUERY_SCHEMA.parse(' Technical SEO '), ' Technical SEO ');
+  for (const value of ['', '   ', 'x'.repeat(241), 17]) {
+    assert.equal(CANNIBALIZATION_QUERY_SCHEMA.safeParse(value).success, false);
+  }
+});
+
 test('cannibalization searcher-country scope is optional, trimmed, and limited to alpha-3 shape', () => {
   assert.equal(CANNIBALIZATION_COUNTRY_SCHEMA.safeParse(undefined).success, true);
   assert.equal(CANNIBALIZATION_COUNTRY_SCHEMA.safeParse('  deu  ').data, 'deu');
@@ -503,6 +580,16 @@ test('quick wins accepts bounded distinct multi-market selectors without mixing 
   assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/guide' }).success, true);
   assert.equal(schema.safeParse({ ...base, page_url: 'not-a-url' }).success, false);
   assert.equal(schema.safeParse({ ...base, page_url: 'https://example.com/de/guide', page_contains: '/de/' }).success, false);
+});
+
+test('quick wins preserves exact query text and rejects competing query selectors', () => {
+  const schema = createQuickWinsInputSchema();
+  const base = { site_url: 'sc-domain:example.com', start_date: '2026-01-01', end_date: '2026-01-31' };
+  assert.equal(schema.parse({ ...base, query: 'Technical SEO' }).query, 'Technical SEO');
+  assert.equal(schema.safeParse({ ...base, query: 'Technical SEO', query_contains: 'seo' }).success, false);
+  for (const query of ['', '   ', 'a'.repeat(241)]) {
+    assert.equal(schema.safeParse({ ...base, query }).success, false);
+  }
 });
 
 test('quick wins rejects raw exact-page URL whitespace instead of trimming the caller input', () => {
