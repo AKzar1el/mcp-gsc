@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EXACT_PAGE_URL_SCHEMA } from './exact-page-url-schema';
 
 export const CONTENT_DECAY_COMPARE_DAYS_SCHEMA = z
   .number()
@@ -18,6 +19,10 @@ export const CONTENT_DECAY_PAGE_CONTAINS_SCHEMA = z
   .optional()
   .describe('Optional case-insensitive page URL substring, such as /de/, applied to both Google Search Analytics requests before pagination. Restricts both comparison periods to matching page URLs without extra requests or treating absent rows as zero.');
 
+export const CONTENT_DECAY_PAGE_URL_SCHEMA = EXACT_PAGE_URL_SCHEMA
+  .optional()
+  .describe('Optional exact landing-page URL within the selected property, applied as Google-side case-sensitive page equals in both comparison periods before pagination. Use instead of page_contains.');
+
 export const CONTENT_DECAY_QUERY_CONTAINS_SCHEMA = z
   .string()
   .trim()
@@ -26,6 +31,14 @@ export const CONTENT_DECAY_QUERY_CONTAINS_SCHEMA = z
   .optional()
   .describe('Optional case-insensitive query topic substring, such as technical seo, applied to both Google Search Analytics requests before pagination. Can combine with page_contains as AND; results reflect the filtered query topic, not all property traffic.');
 
+export const CONTENT_DECAY_QUERY_SCHEMA = z
+  .string()
+  .min(1)
+  .max(240)
+  .refine((value) => value.trim().length > 0, 'Exact query cannot be blank.')
+  .optional()
+  .describe('Optional exact case-sensitive Search Console query text, applied as Google-side query equals in both periods before pagination. Use instead of query_contains; unavailable for webMultimodal.');
+
 export const CONTENT_DECAY_COUNTRY_SCHEMA = z
   .string()
   .trim()
@@ -33,10 +46,23 @@ export const CONTENT_DECAY_COUNTRY_SCHEMA = z
   .optional()
   .describe('Optional ISO 3166-1 alpha-3 searcher country, such as DEU for Germany, not the page language. Applies identically to both periods and combines with page_contains and query_contains as Google-side AND filters.');
 
+export const CONTENT_DECAY_COUNTRIES_SCHEMA = z.array(
+  z.string().trim().regex(/^[a-zA-Z]{3}$/, 'Use ISO 3166-1 alpha-3 country codes.'),
+).min(1).max(10)
+  .refine((values) => new Set(values.map((value) => value.toUpperCase())).size === values.length, 'Country list cannot contain duplicates.')
+  .optional()
+  .describe('Optional 1-10 distinct searcher countries ORed at Google, not page languages. Use instead of country, never both.');
+
 export const CONTENT_DECAY_DEVICE_SCHEMA = z
   .enum(['desktop', 'mobile', 'tablet'])
   .optional()
   .describe('Optional searcher device (desktop, mobile, or tablet). Applied to both comparison periods as a Google-side AND filter alongside page_contains, query_contains, and country; omitting it preserves all-device behavior.');
+
+export const CONTENT_DECAY_DEVICES_SCHEMA = z.array(z.enum(['desktop', 'mobile', 'tablet']))
+  .min(1).max(3)
+  .refine((values) => new Set(values).size === values.length, 'Device list cannot contain duplicates.')
+  .optional()
+  .describe('Optional 1-3 distinct devices ORed at Google. Use instead of device, never both.');
 
 export const CONTENT_DECAY_CLASSIFICATION_FILTER_SCHEMA = z
   .enum(['all', 'likely_decay', 'weak_insufficient_evidence', 'improving_visibility_with_click_volatility'])

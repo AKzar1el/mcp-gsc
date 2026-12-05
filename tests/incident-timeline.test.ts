@@ -37,13 +37,14 @@ function analyze(
   dailyRows: SearchAnalyticsRow[],
   extras: Partial<{
     metadata: SearchAnalyticsResponse['metadata'];
+    dailyAggregation: SearchAnalyticsResponse['responseAggregationType'];
     control: SearchAnalyticsResponse;
     aggregate: SearchAnalyticsResponse;
   }> = {},
 ) {
   const plan = planIncidentTimeline(args);
   const result = buildIncidentTimeline(plan, {
-    daily: { rows: dailyRows, ...(extras.metadata ? { metadata: extras.metadata } : {}) },
+    daily: { rows: dailyRows, ...(extras.metadata ? { metadata: extras.metadata } : {}), ...(extras.dailyAggregation ? { responseAggregationType: extras.dailyAggregation } : {}) },
     ...(extras.control ? { control: extras.control } : {}),
     ...(extras.aggregate ? { aggregate: extras.aggregate } : {}),
   }, { permission_level: 'siteFullUser', analytics_retries: 0, metadata_retries: 0 });
@@ -285,4 +286,23 @@ test('provider errors propagate rather than being converted into misleading empt
   } finally {
     globalThis.fetch = savedFetch;
   }
+});
+
+test('all-data without an incomplete boundary does not assert finalized daily observations', () => {
+  const args = input({ data_state: 'all' });
+  const dates = planIncidentTimeline(args).dates;
+  const result = analyze(args, dates.map((day, i) => row(day, i < 5 ? 50 : 1, i < 5 ? 500 : 10, 4)));
+  assert.equal(result.observation.all_days_reported_and_final, false);
+  assert.equal(result.observation.preliminary_days, dates.length);
+  assert.equal(result.comparison.status, 'partial_observed');
+  assert.equal(result.change_points.length, 0);
+});
+
+test('aggregate alignment accepts empty keys but requires matching concrete aggregation', () => {
+  const args = input({ start_date: '2026-09-01', end_date: '2026-09-04', include_property_aggregate: true });
+  const rows = planIncidentTimeline(args).dates.map((day) => row(day, 1, 10, 2));
+  const aggregate = { rows: [{ keys: [], clicks: 4, impressions: 40, ctr: 0.1, position: 2 }], responseAggregationType: 'byProperty' };
+  assert.equal(analyze(args, rows, { dailyAggregation: 'byProperty', aggregate }).property_aggregate?.daily_alignment, 'matching_observed_totals');
+  assert.equal(analyze(args, rows, { dailyAggregation: 'byPage', aggregate }).property_aggregate?.daily_alignment, 'aggregation_unverified');
+  assert.equal(analyze(args, rows, { aggregate }).property_aggregate?.daily_alignment, 'aggregation_unverified');
 });

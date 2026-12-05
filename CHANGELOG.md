@@ -7,10 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.
+- Allow exact case-sensitive `query` filtering in overlap discovery and guided reviews, retaining competing pages and existing read quotas.
+- Allow exact case-sensitive `query` filtering in quick-win discovery and guided reviews, preserving existing scope and quotas.
+- Let exact-query traffic-drop triage recommend a separately justified same-scope 28-day content-decay assessment instead of the optional matched-week page comparison, retaining history and quota boundaries.
+- Allow `insights.content_decay` to isolate one exact case-sensitive `query` across both finalized comparison periods without widening scope or increasing read quotas.
+- Let `gsc-page-cohort-review` isolate one case-sensitive exact `query` across finalized landing-page comparisons, preserving all supplied scopes and avoiding redundant query-grouped reads without increasing read quotas.
+- Let `gsc-device-movement-review` preserve one case-sensitive exact `query` across finalized device comparisons and same-scope page drilldown, rejecting unsupported surfaces and skipping redundant drilldown for an exact page/query pair without increasing read quotas.
+- Let `gsc-country-movement-review` preserve one case-sensitive exact `query` across finalized country comparisons and justified same-scope page drilldown, skipping redundant drilldown when both the page and query are exact without increasing read quotas.
+- Let `gsc-search-appearance-review` preserve one exact case-sensitive `query` across finalized appearance comparisons and optional page drilldown, skipping redundant drilldown when both the page and query are exact without increasing read quotas.
+- Let `gsc-daily-onset-review` isolate one case-sensitive exact `query` across its finalized daily timeline and optional same-scope traffic-drop follow-up, without widening filters or increasing the timeline's read quota.
+- Let `gsc-traffic-drop-triage` isolate one exact case-sensitive `query` across two finalized date reads and an optional same-scope page comparison, without widening to substring-only follow-ups or changing read quotas.
+- Let `gsc-device-movement-review` isolate a property-validated exact landing page across both finalized device comparison weeks with case-sensitive page equality and an optional same-scope query drilldown (except webMultimodal), preserving normal read quotas.
+- Let `gsc-visual-search-review` compare finalized Google Lens/Circle to Search traffic for a property-validated exact `page_url`, excluding sibling pages and avoiding redundant page-grouped reads without increasing quota.
+- Allow `insights.content_decay` to assess one property-validated exact landing page across both finalized comparison periods with Google's case-sensitive page equality, excluding sibling URLs while retaining all existing searcher/query scopes and read quotas.
+- Allow `insights.quick_wins` and `gsc-quick-win-review` to isolate one property-validated `page_url` with Google-side case-sensitive page equality before pagination, preserving searcher/topic filters, read quotas, default behavior and missing-row caveats while excluding sibling pages.
+- Let `gsc-brand-traffic-review` compare native branded and non-branded Search results for one property-validated `page_url`, applying Google-side case-sensitive page equality across both finalized weeks while preserving country/device lists, existing URL-section mode and read quotas.
+- Allow `gsc-device-movement-review` to compare desktop/mobile/tablet changes for one bounded combined searcher-country list (1-10) using identical Google-side filters in both finalized weeks and the optional page follow-up, without changing read quotas.
+- Let `gsc-search-appearance-review` isolate provider-returned rich-result types for one property-validated exact `page_url` (mutually exclusive with URL substring filtering), then optionally inspect privacy-bounded query evidence for that same page and observed type without widening scopes or read quotas.
+- Add `gsc-url-index-visibility-review`, a property-validated, exact-page, read-only workflow that cross-checks finalized Search Analytics traffic and optional Google-indexed URL evidence while preserving query/searcher scopes, independent quotas, missing-data caveats and non-causal interpretation.
+- Let `gsc-country-movement-review` compare searcher-country changes for one property-validated exact `page_url`, applying Google's case-sensitive page equality to both finalized weeks and any optional same-scope page drilldown, without broadening to sibling URLs or increasing read quotas.
+- Allow `gsc-query-cohort-review` to compare top queries for one property-validated exact `page_url` using Google-side case-sensitive page equality in both finalized weeks, without widening exact-page follow-ups or changing read quotas.
+- Support a property-validated exact `page_url` in `reports.weekly_digest` and the guided weekly client report, using Google-side case-sensitive page equality on every read to exclude sibling URLs without extra requests; preserve existing URL-substring and multi-market modes.
+- Let `gsc-traffic-drop-triage` accept one property-validated exact `page_url` for a finalized two-week decline investigation, retaining the same Google-side page equality, query topic, and single/plural searcher scopes without including sibling URLs.
+- Allow `gsc-brand-traffic-review` to compare Google's native branded/non-branded categories within an optional Google-side URL section, preserving page, country and device scopes across both finalized weeks without additional reads.
+- Let `gsc-search-appearance-review` retain optional Google-side URL-section (`page_contains`) and query-topic (`query_contains`) filters across both finalized appearance-discovery weeks and its observed-type page drilldown, with unchanged read quotas and explicit scoped-sample caveats.
+- Let `gsc-daily-onset-review` preserve an optional Google-side `query_contains` topic across its finalized 14/21/35-day date series and supported same-scope drilldowns; fail closed on unsupported `webMultimodal` text-query filtering.
+- Let `gsc-country-movement-review` keep an optional Google-side `query_contains` topic through two finalized country comparisons and any justified page drilldown; reject topic filters on `webMultimodal` rather than silently broadening scope.
+- Allow `gsc-page-cohort-review` to preserve an optional Google-side `query_contains` topic across finalized landing-page comparisons and supported query drilldowns, and guide scoped traffic-drop follow-ups without manual page-query construction; reject query topics on `webMultimodal`.
+- Allow `gsc-traffic-drop-triage` to scope incident comparisons to an optional Google-side `query_contains` topic, preserving that filter across single- or multi-country/device reporting and rejecting follow-ups that would silently drop it.
+- Allow `gsc-daily-onset-review` to scope its single finalized daily query to one property-validated exact `page_url` rather than a potentially broader `page_contains`; retain exact equality through safe optional follow-ups and existing quotas.
+- Provide a copyable, least-privilege weekly agency reporting walkthrough using existing Search Console MCP tools, exact-property confirmation, normal read quotas and human review before sharing.
+- Let the read-only daily-onset review select a bounded 14-, 21- or 35-day finalized timeline with one Google-side date query, unchanged quotas and explicit missing-day caveats.
+- Preserve bounded multi-country (1-10) and multi-device (1-3) scopes in both direct page-to-query and query-to-pages drilldowns using one Google-side filtered read; reject ambiguous mixed selectors.
+- Support bounded multi-country and multi-device filters in the direct read-only query/page overlap tool, preserving one Google request and truthful combined-segment impression-share caveats.
+- Extend read-only content-decay comparisons to bounded multi-country and multi-device searcher segments, preserving identical Google-side filters, two-request budgets and observed-page-only evidence.
+- Support bounded multi-country and multi-device Google-side scopes in the direct read-only `insights.quick_wins` tool and its guided prompt, without additional provider requests or narrowing the combined segment.
+- Let the read-only quick-win review prompt preserve combined country/device scopes using Google-side Search Analytics filterLists, while retaining the existing single-value helper path and explicit sampled-row limits.
+- Let the read-only weekly client-report MCP prompt guide bounded multi-country and multi-device digests without narrowing the combined Search Console segment or implying that single-value drilldowns retain those filters.
+
 ### Changed
+- Keep the selected `query_contains` topic and `page_contains` URL section in `gsc-quick-win-review` follow-up guidance: exact-page `insights.page_queries` retains the topic, while exact-query `insights.query_pages` retains the URL-section filter and original country/device scope.
+- Reject repeated searcher-country or device values in every bounded MCP prompt list, including country codes duplicated with different case; prevent ambiguous repeated Google-side filter expressions before any provider call.
+- Let the country-movement review retain up to three combined searcher devices across both finalized comparison periods and the optional page drilldown using existing Google-side filterLists, without expanding API requests.
+- Guide multi-country/device weekly client reports to reuse existing `analytics.compare` country/device `filterLists` for matched finalized-period movers, retaining the same URL/query filters and observed-common-key caveats without adding API calls on prompt retrieval.
+- Guide bounded multi-country and multi-device overlap reviews through the existing read-only `insights.cannibalization` and `insights.query_pages` tools without narrowing combined searcher scope.
 - Run multi-URL Search Console inspections sequentially instead of three at a time, preserving per-URL safety-budget accounting and stopping immediately on access revocation.
 
 ### Fixed
+- Preserve optional `query_contains` when single-country/device traffic-drop guidance recommends a read-only content-decay follow-up, avoiding a broader unrelated query sample.
+- Anchor guided branded-classification and visual-search reviews to explicit, adjacent finalized Pacific weeks, rejecting recent nonfinal reporting end dates before any provider call.
+- Anchor guided Search Appearance comparisons to two explicit finalized Pacific weeks (latest usually finalized end date by default), rejecting nonfinal explicit end dates before any provider read instead of asking the client to infer dates.
+- Correct outdated multi-country/device drilldown restrictions in guided traffic-drop, daily-onset and query-cohort MCP prompts and incident documentation; direct page/query follow-ups now preserve their existing Google-side combined-scope filters, dates and quota boundaries.
 - Keep known-result pagination moving when the first insight or property-list item exceeds the structured response byte ceiling, without inventing cursors for genuinely empty pages.
 - Ensure byte-limited Search Analytics pages can continue past an oversized first source row instead of repeatedly returning an unusable cursor; preserve source-row offsets and truncation metadata.
 - Scope cached Google access tokens to their originating Worker environment so separate binding sets cannot reuse each other's OAuth credentials for the same Google account.

@@ -53,8 +53,7 @@ export interface IncidentTimelineSources {
 }
 
 function dateToUtc(date: string): number {
-  const [year, month, day] = date.split('-').map(Number);
-  return Date.UTC(year, month - 1, day);
+  return Date.parse(date + 'T00:00:00Z');
 }
 
 function inclusiveDays(start: string, end: string): number {
@@ -265,7 +264,7 @@ export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
     impressions: nullableMetric,
     pooled_ctr: nullableMetric,
     impression_weighted_position: nullableMetric,
-    daily_alignment: z.enum(['matching_observed_totals', 'different_observed_totals', 'different_scope', 'insufficient_daily_evidence', 'aggregate_omitted']),
+    daily_alignment: z.enum(['matching_observed_totals', 'different_observed_totals', 'different_scope', 'aggregation_unverified', 'insufficient_daily_evidence', 'aggregate_omitted']),
   }).nullable(),
   interpretation_note: z.string(),
 };
@@ -376,7 +375,7 @@ export function buildIncidentTimeline(
   const rows = indexedRows(sources.daily.rows, knownDates);
   const control = sources.control ? indexedRows(sources.control.rows, knownDates) : null;
   const aggregateRows = sources.aggregate?.rows;
-  if (aggregateRows && (aggregateRows.length > 1 || aggregateRows.some((row) => row.keys !== undefined))) {
+  if (aggregateRows && (aggregateRows.length > 1 || aggregateRows.some((row) => row.keys !== undefined && row.keys.length !== 0))) {
     throw new Error('Google returned invalid keyless property aggregate rows.');
   }
   const dayMetadata = sources.daily.metadata;
@@ -391,7 +390,7 @@ export function buildIncidentTimeline(
   const positionSupported = input.search_type !== 'discover' && input.search_type !== 'googleNews';
   const daily = plan.dates.map((date) => {
     const row = rows.get(date);
-    const preliminary = input.data_state === 'all' && firstIncomplete !== null && date >= firstIncomplete;
+    const preliminary = input.data_state === 'all' && (firstIncomplete === null || date >= firstIncomplete);
     return {
       date,
       state: !row ? 'omitted' as const
@@ -414,9 +413,13 @@ export function buildIncidentTimeline(
     before === null || after === null ? null : after - before;
   const completeDaily = daily.every((day) => day.state !== 'omitted' && !day.preliminary);
   const aggregateRow = aggregateRows?.[0];
+  const dailyMode = sources.daily.responseAggregationType;
+  const sameConcreteAggregation = (dailyMode === 'byPage' || dailyMode === 'byProperty' || dailyMode === 'byNewsShowcasePanel')
+    && dailyMode === sources.aggregate?.responseAggregationType;
   const alignment = !aggregateRows || aggregateRows.length === 0 ? 'aggregate_omitted' as const
     : plan.filtered ? 'different_scope' as const
     : !completeDaily ? 'insufficient_daily_evidence' as const
+    : !sameConcreteAggregation ? 'aggregation_unverified' as const
     : aggregateRow!.clicks === daily.reduce((sum, day) => sum + day.clicks!, 0)
       && aggregateRow!.impressions === daily.reduce((sum, day) => sum + day.impressions!, 0)
       ? 'matching_observed_totals' as const : 'different_observed_totals' as const;
@@ -471,7 +474,7 @@ export function buildIncidentTimeline(
       all_days_reported_and_final: completeDaily,
       first_incomplete_date: firstIncomplete,
       first_incomplete_hour: dayMetadata?.first_incomplete_hour ?? controlMetadata?.first_incomplete_hour ?? null,
-      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness.',
+      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness. With data_state=all and no reported incomplete boundary, all dates are potentially preliminary.',
     },
     daily,
     baseline,
