@@ -1299,6 +1299,12 @@ export async function querySearchAnalytics(
         !validIncompleteHour(rawMetadata.firstIncompleteHour))) {
     throw new Error('Search Analytics response contains invalid metadata.');
   }
+  // Google guarantees that explicit aggregation requests retain their mode.
+  // Empty pages contribute no metrics; omitted metadata remains compatible.
+  if (rows.length > 0 && body.aggregationType !== undefined && body.aggregationType !== 'auto' &&
+      data.responseAggregationType !== undefined && data.responseAggregationType !== body.aggregationType) {
+    throw new Error('Search Analytics response aggregation does not match the requested aggregation; no reliable results are available.');
+  }
   const metadata: SearchAnalyticsResponseMetadata | undefined =
     rawMetadata === undefined
       ? undefined

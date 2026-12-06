@@ -118,6 +118,38 @@ test('querySearchAnalytics preserves Google response aggregation type', async ()
   assert.deepEqual(response, { rows, responseAggregationType: 'byPage' });
 });
 
+test('querySearchAnalytics rejects conflicting explicit aggregation for observed rows', async () => {
+  for (const [requested, reported] of [
+    ['byProperty', 'byPage'],
+    ['byPage', 'byProperty'],
+    ['byProperty', 'auto'],
+  ] as const) {
+    await assert.rejects(
+      withMockFetch({ rows, responseAggregationType: reported }, () =>
+        querySearchAnalytics('token', 'sc-domain:example.com', {
+          ...QUERY, aggregationType: requested,
+        })),
+      /response aggregation does not match the requested aggregation/,
+    );
+  }
+});
+
+test('querySearchAnalytics preserves matching, unspecified and empty aggregation evidence', async () => {
+  const explicit = { ...QUERY, aggregationType: 'byProperty' as const };
+  for (const payload of [
+    { rows, responseAggregationType: 'byProperty' },
+    { rows },
+    { rows: [], responseAggregationType: 'auto' },
+  ]) {
+    const result = await withMockFetch(payload, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', explicit));
+    assert.deepEqual(result, payload);
+  }
+  const automatic = { rows, responseAggregationType: 'byPage' };
+  assert.deepEqual(await withMockFetch(automatic, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', { ...QUERY, aggregationType: 'auto' })), automatic);
+});
+
 test('querySearchAnalytics preserves first incomplete date metadata', async () => {
   const response = await withMockFetch(
     { rows, metadata: { firstIncompleteDate: '2026-08-09' } },
