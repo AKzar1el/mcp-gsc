@@ -228,7 +228,8 @@ test('published Node requirement covers the strictest bundled runtime dependency
     babelDecoratorsPackage.engines?.node,
     'package engines.node must not advertise versions rejected by bundled runtime dependencies',
   );
-  assert.equal(wranglerPackage.engines?.node, '>=22.0.0');
+  assert.equal(wranglerPackage.engines?.node, '>=22.12.0');
+  assert.equal(packageLockJson.packages['node_modules/miniflare'].engines?.node, '>=22.12.0');
   assert.match(
     setupSource,
     /Node\.js 22\.18\+ within the 22\.x line, or Node\.js 24\.11\+ with npm/,
