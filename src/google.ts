@@ -139,6 +139,12 @@ function googleErrorDetailsFromText(text: string): {
   }
 }
 
+function isSearchAnalyticsLoadQuotaError(details: ReturnType<typeof googleErrorDetailsFromText>): boolean {
+  return (details.message !== undefined &&
+    /Search Analytics load quota exceeded|quota exceeded for quota metric SearchAnalyticsLoad(?![\w./-])/i.test(details.message)) ||
+    (details.quotaMetrics?.some((metric) => /(?:^|\/)SearchAnalyticsLoad$/i.test(metric)) ?? false);
+}
+
 const GOOGLE_ERROR_MAX_BYTES = 16_384;
 
 async function readBoundedGoogleError(response: Response): Promise<string> {
@@ -196,10 +202,13 @@ async function classifyGoogleReadResponse(
     statusText: response.statusText,
     headers,
   });
-  const { reasons } = googleErrorDetailsFromText(text);
+  const details = googleErrorDetailsFromText(text);
   return {
     response: boundedResponse,
-    retryable: reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason)),
+    // A concrete load quota takes precedence over a generic transient reason.
+    // Immediate retries cannot recover a short-term Search Analytics load limit.
+    retryable: !isSearchAnalyticsLoadQuotaError(details) &&
+      details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason)),
   };
 }
 
@@ -1216,15 +1225,9 @@ export async function querySearchAnalytics(
   }
   if (!resp.ok) {
     const text = await readBoundedGoogleError(resp);
-    const { message, quotaMetrics } = googleErrorDetailsFromText(text);
     // Search Console also sends load-quota errors with a message but no legacy
     // error.errors[] reason. Do not misclassify unrelated permission denials.
-    const loadQuotaMessage = message !== undefined &&
-      /Search Analytics load quota exceeded|quota exceeded for quota metric SearchAnalyticsLoad(?![\w./-])/i.test(message);
-    const structuredLoadQuota = quotaMetrics?.some(
-      (metric) => /(?:^|\/)SearchAnalyticsLoad$/i.test(metric),
-    );
-    if (resp.status === 403 && (loadQuotaMessage || structuredLoadQuota)) {
+    if (resp.status === 403 && isSearchAnalyticsLoadQuotaError(googleErrorDetailsFromText(text))) {
       throw new Error(
         'Search Analytics load quota exceeded. Google recommends waiting about 15 minutes before retrying a short-term load-quota failure. If the error persists, reduce expensive page/query grouping or filtering, shorten the date range, and avoid repeatedly requesting the same data.',
       );
