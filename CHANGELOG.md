@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run multi-URL Search Console inspections sequentially instead of three at a time, preserving per-URL safety-budget accounting and stopping immediately on access revocation.
 
 ### Fixed
+- Reject impossible HTTP-date values in Google Retry-After headers, preserving bounded retry backoff and correct RFC 850 year resolution across century boundaries.
 - Stop immediate Search Analytics retries when a 403 or 429 explicitly identifies the load quota, even if a generic transient rate-limit reason is also present; preserve recovery guidance and ordinary transient retries.
 - Preserve optional `query_contains` when single-country/device traffic-drop guidance recommends a read-only content-decay follow-up, avoiding a broader unrelated query sample.
 - Anchor guided branded-classification and visual-search reviews to explicit, adjacent finalized Pacific weeks, rejecting recent nonfinal reporting end dates before any provider call.

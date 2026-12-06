@@ -211,6 +211,38 @@ async function classifyGoogleReadResponse(
   };
 }
 
+function parseGoogleRetryDate(value: string, now: number): number | undefined {
+  // RFC 9110 accepts all three HTTP-date forms. Parse their calendar fields
+  // explicitly: Date.parse alone silently normalizes impossible dates.
+  const imf = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Za-z]{3}) (\d{4}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) GMT$/.exec(value);
+  const rfc850 = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Za-z]{3})-(\d{2}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) GMT$/.exec(value);
+  const asctime = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Za-z]{3}) {1,2}(\d{1,2}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) (\d{4})$/.exec(value);
+  const parts = imf ?? rfc850;
+  if (!parts && !asctime) return undefined;
+  const day = Number(parts ? parts[1] : asctime![2]);
+  const monthName = parts ? parts[2] : asctime![1];
+  const month = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+    .indexOf(monthName.toLowerCase()) + 1;
+  if (month === 0) return undefined;
+  let year = Number(parts ? parts[3] : asctime![4]);
+  const time = parts ? parts[4] : asctime![3];
+  const calendarDate = (fullYear: number) =>
+    `${String(fullYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (rfc850) {
+    // Choose the most recent matching year no more than 50 years in the future,
+    // including the next century when that is inside the window.
+    const cutoff = new Date(now);
+    cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
+    const cutoffYear = cutoff.getUTCFullYear();
+    year += Math.floor(cutoffYear / 100) * 100;
+    if (year > cutoffYear || (year === cutoffYear &&
+        `${calendarDate(year)}T${time}.000Z` > cutoff.toISOString())) year -= 100;
+  }
+  const date = calendarDate(year);
+  if (!isValidCalendarDate(date)) return undefined;
+  return Date.parse(`${date}T${time}Z`);
+}
+
 function googleReadRetryDelayMs(response: Response, retryNumber: number): number | null {
   const retryAfter = response.headers.get('retry-after')?.trim();
   if (retryAfter) {
@@ -220,30 +252,11 @@ function googleReadRetryDelayMs(response: Response, retryNumber: number): number
       const requestedDelay = Number(retryAfter) * 1_000;
       return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
     }
-    // RFC 9110 requires recipients to accept IMF-fixdate and both obsolete
-    // HTTP-date forms; don't interpret arbitrary date-like strings as delays.
-    const asctimeDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Za-z]{3} {1,2}\d{1,2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/.test(retryAfter);
-    const rfc850Year = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Za-z]{3}-(\d{2}) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d GMT$/.exec(retryAfter);
-    const httpDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Za-z]{3} \d{4} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d GMT$/.test(retryAfter) ||
-      rfc850Year !== null || asctimeDate;
-    if (httpDate) {
-      // asctime omits a zone but RFC 9110 mandates UTC, not local timezone.
-      const now = Date.now();
-      let parsed = Date.parse(asctimeDate ? `${retryAfter} GMT` : retryAfter);
-      if (rfc850Year) {
-        // Native date parsers can map 75 to 1975 even when 2075 is within
-        // RFC 9110's fifty-year future window relative to the current year.
-        const year = Math.floor(new Date(now).getUTCFullYear() / 100) * 100 + Number(rfc850Year[1]);
-        const withYear = (fullYear: number) => retryAfter.replace(/-\d{2}(?= \d{2}:\d{2}:\d{2} GMT$)/, `-${fullYear}`);
-        parsed = Date.parse(withYear(year));
-        const cutoff = new Date(now);
-        cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
-        if (parsed > cutoff.getTime()) parsed = Date.parse(withYear(year - 100));
-      }
+    const now = Date.now();
+    const parsed = parseGoogleRetryDate(retryAfter, now);
+    if (parsed !== undefined && Number.isFinite(parsed)) {
       const requestedDelay = Math.max(0, parsed - now);
-      if (Number.isFinite(requestedDelay)) {
-        return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
-      }
+      return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
     }
   }
 

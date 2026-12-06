@@ -1183,9 +1183,11 @@ test('listSites: does not retry when Retry-After exceeds the MCP retry budget', 
   assert.equal(calls.length, 1);
 });
 
-test('listSites: malformed Retry-After seconds never bypass retry backoff', async () => {
+test('listSites: malformed Retry-After values never bypass retry backoff', async () => {
   const originalSetTimeout = globalThis.setTimeout;
+  const originalNow = Date.now;
   const delays: number[] = [];
+  Date.now = () => Date.UTC(2024, 2, 3, 0, 0, 0);
   globalThis.setTimeout = ((callback: () => void, delay?: number) => {
     delays.push(delay ?? 0);
     queueMicrotask(callback);
@@ -1193,7 +1195,13 @@ test('listSites: malformed Retry-After seconds never bypass retry backoff', asyn
   }) as typeof setTimeout;
 
   try {
-    for (const invalidRetryAfter of ['-1', '0.5', '1e-3']) {
+    for (const invalidRetryAfter of [
+      '-1', '0.5', '1e-3',
+      'Thu, 31 Feb 2024 08:49:37 GMT',
+      'Thursday, 31-Feb-24 08:49:37 GMT',
+      'Thu Feb 31 08:49:37 2024',
+      'Wed, 29 Feb 2023 08:49:37 GMT',
+    ]) {
       delays.length = 0;
       let attempts = 0;
       const { calls } = await withMockFetch(
@@ -1215,6 +1223,7 @@ test('listSites: malformed Retry-After seconds never bypass retry backoff', asyn
       );
     }
   } finally {
+    Date.now = originalNow;
     globalThis.setTimeout = originalSetTimeout;
   }
 });
@@ -1274,6 +1283,35 @@ test('listSites: RFC 850 year within fifty future years is not mistaken for the 
     assert.equal(attempts, 1, 'a far-future Retry-After must prevent additional quota-charging attempts');
   } finally {
     Date.now = originalNow;
+  }
+});
+
+test('listSites: RFC 850 resolves a year in the next century inside the fifty-year window', async () => {
+  const originalNow = Date.now;
+  const originalSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  Date.now = () => Date.UTC(2099, 11, 31, 23, 59, 57);
+  globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+    delays.push(delay ?? 0);
+    queueMicrotask(callback);
+    return {} as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  try {
+    let attempts = 0;
+    const { calls } = await withMockFetch(
+      () => ++attempts === 1
+        ? new Response('temporary', {
+          status: 429,
+          headers: { 'retry-after': 'Friday, 01-Jan-00 00:00:00 GMT' },
+        })
+        : json(200, { siteEntry: [] }),
+      () => listSites('at'),
+    );
+    assert.equal(calls.length, 2);
+    assert.deepEqual(delays, [3_000]);
+  } finally {
+    Date.now = originalNow;
+    globalThis.setTimeout = originalSetTimeout;
   }
 });
 
