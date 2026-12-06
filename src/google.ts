@@ -1291,6 +1291,20 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid date dimension value outside the requested calendar scope.');
   }
+  // Exact page and query filters are case-sensitive. Check only dimensions
+  // actually returned; hidden dimensions and RE2 filters cannot be verified
+  // from these rows. Reject the entire inconsistent response, not a subset.
+  for (const group of body.dimensionFilterGroups ?? []) {
+    for (const filter of group.filters) {
+      if ((filter.dimension !== 'page' && filter.dimension !== 'query') ||
+          (filter.operator !== 'equals' && filter.operator !== 'notEquals')) continue;
+      const index = body.dimensions.indexOf(filter.dimension);
+      if (index === -1) continue;
+      if (rows.some((row) => (row.keys![index] === filter.expression) !== (filter.operator === 'equals'))) {
+        throw new Error(`Search Analytics response contradicts an exact ${filter.dimension} filter; no reliable results are available.`);
+      }
+    }
+  }
   // An ungrouped query has only one possible dimension tuple: the aggregate.
   // Do not expose conflicting totals even when Google omits the keys field.
   if (body.dimensions.length === 0 && rows.length > 1) {

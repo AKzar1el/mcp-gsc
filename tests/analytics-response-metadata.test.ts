@@ -128,6 +128,40 @@ test('querySearchAnalytics preserves inclusive date bounds and exact non-date ke
   assert.deepEqual(response.rows, dailyRows);
 });
 
+test('querySearchAnalytics rejects grouped keys contradicting exact page or query filters', async () => {
+  const page = 'https://example.com/Guide';
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query', 'page'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [
+      { dimension: 'page', operator: 'equals', expression: page },
+      { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+    ] }],
+  };
+  const valid = { ...rows[0], keys: ['Technical SEO', page] };
+  for (const keys of [['technical seo', page], ['Technical SEO', page.toLowerCase()], ['Technical SEO guide', page]]) {
+    await assert.rejects(withMockFetch({ rows: [valid, { ...valid, keys }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts an exact (page|query) filter/i);
+  }
+  assert.deepEqual((await withMockFetch({ rows: [valid] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, [valid]);
+});
+
+test('querySearchAnalytics checks visible exclusions but does not guess hidden or regex scopes', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [
+      { dimension: 'query', operator: 'notEquals', expression: 'example query' },
+      { dimension: 'page', operator: 'equals', expression: 'https://example.com/guide' },
+      { dimension: 'query', operator: 'includingRegex', expression: '(?i)example' },
+    ] }],
+  };
+  await assert.rejects(withMockFetch({ rows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts an exact query filter/i);
+  const differentlyCased = [{ ...rows[0], keys: ['Example query'] }];
+  assert.deepEqual((await withMockFetch({ rows: differentlyCased }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, differentlyCased);
+});
+
 test('querySearchAnalytics preserves Google response aggregation type', async () => {
   const response = await withMockFetch(
     { rows, responseAggregationType: 'byPage' },
