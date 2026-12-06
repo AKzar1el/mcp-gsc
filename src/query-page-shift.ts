@@ -265,7 +265,11 @@ function observedMap(rows: SearchAnalyticsRow[], dimension: ShiftDimension) {
   return { candidates, ambiguous, malformed };
 }
 function keyOrder(a: { keys: string[] }, b: { keys: string[] }): number {
-  return JSON.stringify(a.keys).localeCompare(JSON.stringify(b.keys));
+  // Exact tuples may collate equally despite distinct code units. Use a total
+  // order independent of the runtime locale and provider row order.
+  const left = JSON.stringify(a.keys);
+  const right = JSON.stringify(b.keys);
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 function comparableSource(source: ShiftSource) {
   const modes = [...new Set(source.aggregation_types.filter(mode => mode !== 'auto'))];
@@ -451,16 +455,29 @@ export function buildShiftReport(input: {
     { items: analysis.observed_only_samples.later, ranked: false, analysis },
     { items: analysis.observed_only_samples.earlier, ranked: false, analysis },
   ]);
-  const bytes = () => new TextEncoder().encode(JSON.stringify(result)).byteLength;
-  while (bytes() > 44_000) {
+  const encoder = new TextEncoder();
+  const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+  let remainingBytes = bytes(result);
+  while (remainingBytes > 44_000) {
     const candidate = lists.reduce<typeof lists[number] | undefined>((longest, list) =>
       list.items.length > (longest?.items.length ?? 0) ? list : longest, undefined);
     if (!candidate) {
       throw new Error('Shift report metadata exceeds the response byte budget.');
     }
-    candidate.items.pop();
-    if (candidate.ranked) candidate.analysis.rankings_truncated = true;
-    result.output_byte_limit_reached = true;
+    // Removing a JSON array tail also removes its preceding comma if any.
+    // Account for false -> true flags (one byte shorter) exactly, rather
+    // than repeatedly serializing every surviving long key.
+    const hadComma = candidate.items.length > 1;
+    const removed = candidate.items.pop()!;
+    remainingBytes -= bytes(removed) + Number(hadComma);
+    if (candidate.ranked && !candidate.analysis.rankings_truncated) {
+      candidate.analysis.rankings_truncated = true;
+      remainingBytes -= 1;
+    }
+    if (!result.output_byte_limit_reached) {
+      result.output_byte_limit_reached = true;
+      remainingBytes -= 1;
+    }
   }
   return result;
 }

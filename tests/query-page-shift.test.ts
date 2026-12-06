@@ -291,6 +291,38 @@ test('byte-budget pruning preserves ranked evidence across dimensions and marks 
   assert.deepEqual(result, report(sources, { limit: 10 }));
 });
 
+test('tied exact Unicode keys rank independently of provider row order', () => {
+  const keys = ['caf\u00e9', 'cafe\u0301'];
+  const makeQuery = (ordered: string[]): ShiftAnalysisInput => ({
+    dimension: 'query',
+    earlier: source(ordered.map((key) => row([key], 10, 100, 2))),
+    later: source(ordered.map((key) => row([key], 1, 10, 8))),
+  });
+  const forward = report([makeQuery(keys), emptyPageSource], { limit: 1 });
+  const reverse = report([makeQuery([...keys].reverse()), emptyPageSource], { limit: 1 });
+  assert.equal(forward.analyses[0].observed_keys.common, 2);
+  assert.deepEqual(forward, reverse);
+  assert.deepEqual(forward.analyses[0].ranked_declines.clicks[0].keys, [keys[1]]);
+});
+
+test('byte-budget pruning counts multibyte and JSON-escaped keys without dropping all evidence', () => {
+  const keys = Array.from({ length: 10 }, (_, i) => `${i}-${'\u{1f680}\\"\n'.repeat(500)}`);
+  const query: ShiftAnalysisInput = {
+    dimension: 'query',
+    earlier: source(keys.map((key) => row([key], 10, 100, 2))),
+    later: source(keys.map((key) => row([key], 1, 10, 8))),
+  };
+  const result = report([query, emptyPageSource], { limit: 10 });
+  const size = new TextEncoder().encode(JSON.stringify(result)).byteLength;
+  assert.ok(size <= 44_000);
+  assert.equal(result.output_byte_limit_reached, true);
+  assert.equal(result.analyses[0].rankings_truncated, true);
+  for (const ranking of Object.values(result.analyses[0].ranked_declines)) {
+    assert.ok(ranking.length > 0);
+    assert.deepEqual(ranking[0].keys, [keys[0]]);
+  }
+});
+
 test('provider pagination rejects a duplicate dimension tuple across pages', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ rows: [row(['repeat'], 1, 10, 2), row(['other'], 1, 10, 3)], responseAggregationType: 'byProperty' });
