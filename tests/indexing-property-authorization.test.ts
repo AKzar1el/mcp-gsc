@@ -82,6 +82,18 @@ test('Indexing authorization accepts the root domain and subdomains for a domain
   assertAuthorized('http://jobs.example.com/opening/1', ownerDomain.siteUrl, [ownerDomain]);
 });
 
+test('Indexing authorization never derives ownership from a malformed domain identifier', () => {
+  const url = 'https://example.com/jobs/engineer';
+  for (const siteUrl of ['sc-domain:%65xample.com', 'sc-domain:example%2ecom']) {
+    assertRejected(url, ownerDomain.siteUrl, [{ ...ownerDomain, siteUrl }], /must be a Search Console property.*owner/);
+    assert.throws(() => assertUrlWithinSearchConsoleProperty(url, siteUrl), /not a valid Search Console domain property/);
+  }
+  assertAuthorized(url, ownerDomain.siteUrl, [{ ...ownerDomain, siteUrl: 'sc-domain:EXAMPLE.COM' }]);
+  assertAuthorized('https://xn--bcher-kva.example/jobs', 'sc-domain:bücher.example', [
+    { siteUrl: 'sc-domain:xn--bcher-kva.example', permissionLevel: 'siteOwner' },
+  ]);
+});
+
 test('Indexing authorization rejects lookalikes outside a domain property', () => {
   for (const url of [
     'https://example.com.evil.test/jobs/engineer',

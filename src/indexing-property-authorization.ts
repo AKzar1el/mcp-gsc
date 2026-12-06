@@ -1,4 +1,5 @@
 import { hasExplicitHttpAuthority } from './http-url-authority';
+import { classifySearchConsolePropertyIdentifier } from './search-console-property-schema';
 
 export interface SearchConsoleSite {
   siteUrl: string;
@@ -43,7 +44,9 @@ function parseHttpUrl(value: string, fieldName: string): URL {
 
 function parseDomainProperty(siteUrl: string): string {
   const domain = siteUrl.slice(DOMAIN_PROPERTY_PREFIX.length);
-  if (!domain || /[/?#@:]/.test(domain)) {
+  // Validate the provider identifier before WHATWG parsing can repair it into
+  // an otherwise valid property and accidentally confer owner permissions.
+  if (classifySearchConsolePropertyIdentifier(siteUrl) !== 'domain') {
     throw new Error('site_url is not a valid Search Console domain property.');
   }
 
