@@ -1291,17 +1291,31 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid date dimension value outside the requested calendar scope.');
   }
-  // Exact page and query filters are case-sensitive. Check only dimensions
-  // actually returned; hidden dimensions and RE2 filters cannot be verified
-  // from these rows. Reject the entire inconsistent response, not a subset.
+  // Exact page/query filters are case-sensitive, country/device are not.
+  // Check only dimensions actually returned; hidden dimensions and RE2
+  // filters cannot be verified here. Reject inconsistent responses as a whole.
   for (const group of body.dimensionFilterGroups ?? []) {
     for (const filter of group.filters) {
-      if ((filter.dimension !== 'page' && filter.dimension !== 'query') ||
+      const caseInsensitive = filter.dimension === 'country' || filter.dimension === 'device';
+      if ((!caseInsensitive && filter.dimension !== 'page' && filter.dimension !== 'query') ||
           (filter.operator !== 'equals' && filter.operator !== 'notEquals')) continue;
       const index = body.dimensions.indexOf(filter.dimension);
       if (index === -1) continue;
-      if (rows.some((row) => (row.keys![index] === filter.expression) !== (filter.operator === 'equals'))) {
+      const expression = caseInsensitive ? filter.expression.toUpperCase() : filter.expression;
+      if (rows.some((row) => {
+        const key = row.keys![index];
+        const matches = (caseInsensitive ? key.toUpperCase() : key) === expression;
+        return matches !== (filter.operator === 'equals');
+      })) {
         throw new Error(`Search Analytics response contradicts an exact ${filter.dimension} filter; no reliable results are available.`);
+      }
+    }
+    for (const list of group.filterLists ?? []) {
+      const index = body.dimensions.indexOf(list.dimension);
+      if (index === -1) continue;
+      const allowed = new Set(list.expressions);
+      if (rows.some((row) => !allowed.has(row.keys![index].toUpperCase()))) {
+        throw new Error(`Search Analytics response contradicts a ${list.dimension} filter list; no reliable results are available.`);
       }
     }
   }

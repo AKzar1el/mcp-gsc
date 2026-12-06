@@ -162,6 +162,45 @@ test('querySearchAnalytics checks visible exclusions but does not guess hidden o
     querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, differentlyCased);
 });
 
+test('querySearchAnalytics enforces visible country and device exact filters without changing key casing', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['device', 'country'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [
+      { dimension: 'country', operator: 'equals', expression: 'USA' },
+      { dimension: 'device', operator: 'notEquals', expression: 'TABLET' },
+    ] }],
+  };
+  const valid = [{ ...rows[0], keys: ['mobile', 'usa'] }, { ...rows[0], keys: ['DESKTOP', 'USA'] }];
+  assert.deepEqual((await withMockFetch({ rows: valid }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, valid);
+  for (const keys of [['mobile', 'can'], ['tablet', 'USA']]) {
+    await assert.rejects(withMockFetch({ rows: [...valid, { ...rows[0], keys }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts an exact (country|device) filter/i);
+  }
+});
+
+test('querySearchAnalytics requires membership in every visible country and device filter list', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['country', 'query', 'device'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [], filterLists: [
+      { dimension: 'country', expressions: ['USA', 'CAN'] },
+      { dimension: 'device', expressions: ['DESKTOP', 'MOBILE'] },
+    ] }],
+  };
+  const valid = [
+    { ...rows[0], keys: ['usa', 'Example', 'mobile'] },
+    { ...rows[0], keys: ['CAN', 'example', 'DESKTOP'] },
+  ];
+  assert.deepEqual((await withMockFetch({ rows: valid }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, valid);
+  for (const keys of [['gbr', 'Example', 'mobile'], ['can', 'example', 'tablet']]) {
+    await assert.rejects(withMockFetch({ rows: [...valid, { ...rows[0], keys }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts a (country|device) filter list/i);
+  }
+  assert.deepEqual((await withMockFetch({ rows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', { ...query, dimensions: ['query'] }))).rows, rows);
+});
+
 test('querySearchAnalytics preserves Google response aggregation type', async () => {
   const response = await withMockFetch(
     { rows, responseAggregationType: 'byPage' },
