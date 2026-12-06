@@ -269,6 +269,22 @@ test('querySearchAnalytics preserves keyless aggregates and rejects extraneous k
   );
 });
 
+test('querySearchAnalytics rejects multiple ungrouped aggregate rows', async () => {
+  const first = { clicks: 2, impressions: 20, ctr: 0.1, position: 4 };
+  const second = { clicks: 3, impressions: 30, ctr: 0.1, position: 5 };
+  const query = { ...QUERY, dimensions: [], rowLimit: 10 };
+  for (const rows of [[first, second], [{ ...first, keys: [] }, second],
+    [{ ...first, keys: [] }, { ...second, keys: [] }]]) {
+    await assert.rejects(
+      withMockFetch({ rows }, () => querySearchAnalytics('token', 'sc-domain:example.com', query)),
+      /Search Analytics returned multiple aggregate rows/,
+    );
+  }
+  const empty = await withMockFetch({ rows: [] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query));
+  assert.deepEqual(empty.rows, []);
+});
+
 test('querySearchAnalytics rejects CTR greater than 100 percent and accepts boundary values', async () => {
   const metrics = { keys: ['example query'], clicks: 2, impressions: 20, position: 4 };
   for (const ctr of [0, 1]) {

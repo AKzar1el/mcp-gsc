@@ -1258,6 +1258,11 @@ export async function querySearchAnalytics(
   if (rows.length > body.rowLimit) {
     throw new Error('Search Analytics response contains invalid rows: requested rowLimit exceeded.');
   }
+  // An ungrouped query has only one possible dimension tuple: the aggregate.
+  // Do not expose conflicting totals even when Google omits the keys field.
+  if (body.dimensions.length === 0 && rows.length > 1) {
+    throw new Error('Search Analytics returned multiple aggregate rows; no reliable totals are available.');
+  }
   // Grouped rows must be unique by their complete ordered dimension tuple.
   if (body.dimensions.length > 0) {
     const seen = new Set<string>();
