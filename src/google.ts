@@ -186,12 +186,11 @@ async function readBoundedGoogleError(response: Response): Promise<string> {
 async function classifyGoogleReadResponse(
   response: Response,
 ): Promise<{ response: Response; retryable: boolean }> {
-  if (GOOGLE_READ_RETRYABLE_STATUSES.has(response.status)) {
-    return { response, retryable: true };
+  if (response.status !== 403 && response.status !== 429) {
+    return { response, retryable: GOOGLE_READ_RETRYABLE_STATUSES.has(response.status) };
   }
-  if (response.status !== 403) return { response, retryable: false };
 
-  // Consume the original 403 body once; cloning and parsing the whole stream
+  // Consume the original quota-error body once; cloning and parsing the whole stream
   // before error handling bypasses the diagnostic limit.
   const text = await readBoundedGoogleError(response);
   const headers = new Headers(response.headers);
@@ -208,7 +207,7 @@ async function classifyGoogleReadResponse(
     // A concrete load quota takes precedence over a generic transient reason.
     // Immediate retries cannot recover a short-term Search Analytics load limit.
     retryable: !isSearchAnalyticsLoadQuotaError(details) &&
-      details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason)),
+      (response.status === 429 || details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason))),
   };
 }
 
@@ -1227,7 +1226,7 @@ export async function querySearchAnalytics(
     const text = await readBoundedGoogleError(resp);
     // Search Console also sends load-quota errors with a message but no legacy
     // error.errors[] reason. Do not misclassify unrelated permission denials.
-    if (resp.status === 403 && isSearchAnalyticsLoadQuotaError(googleErrorDetailsFromText(text))) {
+    if ((resp.status === 403 || resp.status === 429) && isSearchAnalyticsLoadQuotaError(googleErrorDetailsFromText(text))) {
       throw new Error(
         'Search Analytics load quota exceeded. Google recommends waiting about 15 minutes before retrying a short-term load-quota failure. If the error persists, reduce expensive page/query grouping or filtering, shorten the date range, and avoid repeatedly requesting the same data.',
       );

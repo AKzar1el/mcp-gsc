@@ -2459,7 +2459,7 @@ test('querySearchAnalytics: recognizes message-only Search Analytics load quota 
   }
 });
 
-test('querySearchAnalytics: explicit load quota overrides otherwise retryable 403 reasons', async () => {
+test('querySearchAnalytics: explicit load quota overrides otherwise retryable 403 and 429 reasons', async () => {
   for (const error of [
     { message: 'Search Analytics load quota exceeded', errors: [{ reason: 'userRateLimitExceeded' }] },
     { details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'rateLimitExceeded',
@@ -2468,37 +2468,41 @@ test('querySearchAnalytics: explicit load quota overrides otherwise retryable 40
       '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaMetric: 'SearchAnalyticsLoad' }],
     }] },
   ]) {
-    let reservations = 0;
-    const { calls } = await withMockFetch(
-      () => new Response(JSON.stringify({ error }), { status: 403, headers: { 'retry-after': '0' } }),
-      async () => {
-        await assert.rejects(querySearchAnalytics('at', 'sc-domain:example.com', {
-          startDate: '2026-05-01', endDate: '2026-05-31', dimensions: ['query', 'page'], rowLimit: 100,
-        }, async () => { reservations += 1; }), /load quota exceeded.*15 minutes/i);
-      },
-    );
-    assert.equal(calls.length, 1, 'specific load exhaustion must override generic retryable reasons');
-    assert.equal(reservations, 0, 'load exhaustion must not reserve extra quota');
+    for (const status of [403, 429]) {
+      let reservations = 0;
+      const { calls } = await withMockFetch(
+        () => new Response(JSON.stringify({ error }), { status, headers: { 'retry-after': '0' } }),
+        async () => {
+          await assert.rejects(querySearchAnalytics('at', 'sc-domain:example.com', {
+            startDate: '2026-05-01', endDate: '2026-05-31', dimensions: ['query', 'page'], rowLimit: 100,
+          }, async () => { reservations += 1; }), /load quota exceeded.*15 minutes/i);
+        },
+      );
+      assert.equal(calls.length, 1, `specific load exhaustion must override generic retryable reasons (${status})`);
+      assert.equal(reservations, 0, 'load exhaustion must not reserve extra quota');
+    }
   }
 });
 
 test('querySearchAnalytics: unrelated retryable rate limits still recover', async () => {
-  let attempts = 0;
-  let reservations = 0;
-  const { calls, result } = await withMockFetch(
-    () => ++attempts === 1
-      ? new Response(JSON.stringify({ error: {
-        message: 'Quota exceeded for quota metric SearchAnalyticsLoadBudget',
-        errors: [{ reason: 'rateLimitExceeded' }],
-      } }), { status: 403, headers: { 'retry-after': '0' } })
-      : json(200, { rows: [] }),
-    () => querySearchAnalytics('at', 'sc-domain:example.com', {
-      startDate: '2026-05-01', endDate: '2026-05-31', dimensions: ['query', 'page'], rowLimit: 100,
-    }, async () => { reservations += 1; }),
-  );
-  assert.equal(calls.length, 2);
-  assert.equal(reservations, 1);
-  assert.deepEqual(result.rows, []);
+  for (const status of [403, 429]) {
+    let attempts = 0;
+    let reservations = 0;
+    const { calls, result } = await withMockFetch(
+      () => ++attempts === 1
+        ? new Response(JSON.stringify({ error: {
+          message: 'Quota exceeded for quota metric SearchAnalyticsLoadBudget',
+          errors: [{ reason: 'rateLimitExceeded' }],
+        } }), { status, headers: { 'retry-after': '0' } })
+        : json(200, { rows: [] }),
+      () => querySearchAnalytics('at', 'sc-domain:example.com', {
+        startDate: '2026-05-01', endDate: '2026-05-31', dimensions: ['query', 'page'], rowLimit: 100,
+      }, async () => { reservations += 1; }),
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(reservations, 1);
+    assert.deepEqual(result.rows, []);
+  }
 });
 
 test('querySearchAnalytics: prefix-sharing quota metrics are not SearchAnalyticsLoad', async () => {
