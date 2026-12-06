@@ -21,6 +21,10 @@
       "description": "Impressions, clicks, CTR, and average position over a date range. Google can return only top rows and does not guarantee every data row. The current documented API does not expose dedicated Generative AI or web multimodal performance-report selectors."
     },
     {
+      "name": "diagnostics.incident_timeline",
+      "description": "Build a bounded read-only daily incident timeline with observed-versus-omitted days, explicit baseline and incident windows, and conservative change-point evidence."
+    },
+    {
       "name": "insights.page_queries",
       "description": "For one exact page URL, list the Search Console queries that produced impressions for it."
     },
@@ -97,7 +101,7 @@
       "description": "Generate a plain-language weekly SEO report with movers, top pages, and a recommended action."
     }
   ],
-  "version": "0.5.0-registry.1",
+  "version": "0.5.0-registry.2",
   "repository": {
     "url": "https://github.com/AKzar1el/mcp-gsc",
     "source": "github"

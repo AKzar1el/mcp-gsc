@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Registry-aware starters default to read-only access. Direct launchers retain the existing implicit read-write fallback; explicitly select the access mode you need.
 
 ### Added
+- Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.
 - Allow exact case-sensitive `query` filtering in overlap discovery and guided reviews, retaining competing pages and existing read quotas.
 - Allow exact case-sensitive `query` filtering in quick-win discovery and guided reviews, preserving existing scope and quotas.
 - Let exact-query traffic-drop triage recommend a separately justified same-scope 28-day content-decay assessment instead of the optional matched-week page comparison, retaining history and quota boundaries.
