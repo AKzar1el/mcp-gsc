@@ -260,6 +260,15 @@ test('protected CI covers both advertised minimum Node runtime floors', () => {
   );
 });
 
+test('CI Node matrix runs the complete offline package test command', () => {
+  const matrixJob = /(?:^|\n)  test:\r?\n([\s\S]*?)(?=\n  \S|$)/.exec(ciWorkflowSource)?.[1];
+  assert.ok(matrixJob, 'CI must retain the Node matrix test job');
+  assert.match(matrixJob, /^\s*- run: npm test\s*$/m,
+    'CI must run the same full offline suite as local and prepublish checks');
+  assert.doesNotMatch(matrixJob, /^\s*- run: npm run test:smoke\s*$/m,
+    'live deployment tests must remain separate from credential-free CI');
+});
+
 test('registry package identity remains aligned', () => {
   assert.equal(
     serverJson.name,

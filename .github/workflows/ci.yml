@@ -23,9 +23,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run test:worker
-      - run: npm run test:unit
+      - run: npm test
 
   docker-network-smoke:
     name: Docker port forwarding + MCP auth boundary

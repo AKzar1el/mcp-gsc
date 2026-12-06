@@ -422,7 +422,7 @@ npm run dev           # wrangler dev (local)
 npm run test:smoke    # structural smoke tests against a deployment
 ```
 
-The GitHub CI Node matrix runs `npm run typecheck`, `npm run test:worker` and `npm run test:unit`, plus a separate Docker transport smoke job. Run the broader local `npm test` before submitting a change; the Node matrix alone does not cover every package and launcher check.
+The GitHub CI Node matrix runs the complete credential-free `npm test` command on both supported Node runtime floors, plus a separate Docker transport smoke job. Run the same `npm test` locally before submitting a change. Live deployment smoke tests remain separate and opt-in.
 
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
