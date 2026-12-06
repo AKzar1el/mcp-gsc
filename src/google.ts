@@ -1303,13 +1303,15 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid hour dimension value outside the requested calendar scope.');
   }
-  // Exact page/query filters are case-sensitive, country/device are not.
+  // Exact page/query and branded classification filters are case-sensitive,
+  // country/device are not.
   // Check only dimensions actually returned; hidden dimensions and RE2
   // filters cannot be verified here. Reject inconsistent responses as a whole.
   for (const group of body.dimensionFilterGroups ?? []) {
     for (const filter of group.filters) {
       const caseInsensitive = filter.dimension === 'country' || filter.dimension === 'device';
-      if ((!caseInsensitive && filter.dimension !== 'page' && filter.dimension !== 'query') ||
+      if ((!caseInsensitive && filter.dimension !== 'page' && filter.dimension !== 'query' &&
+           filter.dimension !== 'brandedClassification') ||
           (filter.operator !== 'equals' && filter.operator !== 'notEquals')) continue;
       const index = body.dimensions.indexOf(filter.dimension);
       if (index === -1) continue;

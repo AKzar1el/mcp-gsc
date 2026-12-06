@@ -219,6 +219,24 @@ test('querySearchAnalytics enforces visible country and device exact filters wit
   }
 });
 
+test('querySearchAnalytics rejects visible rows contradicting the branded classification filter', async () => {
+  for (const [expected, other] of [['BRANDED', 'NON_BRANDED'], ['NON_BRANDED', 'BRANDED']] as const) {
+    const query: SearchAnalyticsQuery = {
+      ...QUERY, dimensions: ['date', 'brandedClassification'],
+      dimensionFilterGroups: [{ groupType: 'and', filters: [
+        { dimension: 'brandedClassification', operator: 'equals', expression: expected },
+      ] }],
+    };
+    const valid = { ...rows[0], keys: ['2026-08-03', expected] };
+    assert.deepEqual((await withMockFetch({ rows: [valid] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, [valid]);
+    await assert.rejects(withMockFetch({ rows: [valid, { ...valid, keys: ['2026-08-03', other] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts an exact brandedClassification filter/i);
+    assert.deepEqual((await withMockFetch({ rows }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', { ...query, dimensions: ['page'] }))).rows, rows);
+  }
+});
+
 test('querySearchAnalytics requires membership in every visible country and device filter list', async () => {
   const query: SearchAnalyticsQuery = {
     ...QUERY, dimensions: ['country', 'query', 'device'],
