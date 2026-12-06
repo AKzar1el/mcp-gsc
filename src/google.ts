@@ -1271,6 +1271,13 @@ export async function querySearchAnalytics(
   if (rows.length > body.rowLimit) {
     throw new Error('Search Analytics response contains invalid rows: requested rowLimit exceeded.');
   }
+  const dateIndex = body.dimensions.indexOf('date');
+  if (dateIndex !== -1 && rows.some((row) => {
+    const date = row.keys![dateIndex];
+    return !isValidCalendarDate(date) || date < body.startDate || date > body.endDate;
+  })) {
+    throw new Error('Search Analytics response contains an invalid date dimension value outside the requested calendar scope.');
+  }
   // An ungrouped query has only one possible dimension tuple: the aggregate.
   // Do not expose conflicting totals even when Google omits the keys field.
   if (body.dimensions.length === 0 && rows.length > 1) {

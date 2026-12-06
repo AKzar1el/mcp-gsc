@@ -109,6 +109,25 @@ test('querySearchAnalytics preserves distinct ordered compound tuples', async ()
   assert.deepEqual(result.rows, distinct);
 });
 
+test('querySearchAnalytics rejects malformed and out-of-range date dimension keys', async () => {
+  const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['query', 'date'] };
+  for (const date of ['2026-08-00', '2026-02-30', '2026-8-02', '2026-07-31', '2026-08-11', '']) {
+    await assert.rejects(withMockFetch({ rows: [{ ...rows[0], keys: ['example query', date] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)),
+    /invalid date dimension/i);
+  }
+});
+
+test('querySearchAnalytics preserves inclusive date bounds and exact non-date keys', async () => {
+  const dailyRows = [
+    { ...rows[0], keys: ['2026-08-01', '2026-02-30'] },
+    { ...rows[0], keys: ['2026-08-10', 'example query'] },
+  ];
+  const response = await withMockFetch({ rows: dailyRows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', { ...QUERY, dimensions: ['date', 'query'] }));
+  assert.deepEqual(response.rows, dailyRows);
+});
+
 test('querySearchAnalytics preserves Google response aggregation type', async () => {
   const response = await withMockFetch(
     { rows, responseAggregationType: 'byPage' },
