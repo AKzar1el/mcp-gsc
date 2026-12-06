@@ -249,6 +249,18 @@ test('Indexing authorization rejects missing and insufficiently permitted proper
   );
 });
 
+test('Indexing authorization rejects conflicting grants for equivalent property identifiers in either order', () => {
+  const url = 'https://example.com/jobs/engineer';
+  for (const siteUrl of [ownerPrefix.siteUrl, 'https://EXAMPLE.COM:443/jobs/']) {
+    const restricted = { siteUrl, permissionLevel: 'siteRestrictedUser' };
+    for (const sites of [[ownerPrefix, restricted], [restricted, ownerPrefix]]) {
+      assertRejected(url, ownerPrefix.siteUrl, sites, /conflicting permissions/);
+    }
+  }
+  assertAuthorized(url, ownerPrefix.siteUrl, [ownerPrefix, { ...ownerPrefix, siteUrl: 'https://EXAMPLE.COM:443/jobs/' }]);
+  assertAuthorized(url, ownerPrefix.siteUrl, [ownerPrefix, { ...ownerPrefix, siteUrl: 'https://example.com/other/', permissionLevel: 'siteRestrictedUser' }]);
+});
+
 test('Indexing eligibility does not follow redirects outside the authorized URL', async () => {
   const originalFetch = globalThis.fetch;
   let redirectMode: RequestRedirect | undefined;

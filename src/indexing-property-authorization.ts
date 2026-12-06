@@ -117,8 +117,7 @@ export function assertIndexingUrlAuthorized(
   sites: SearchConsoleSite[],
 ): void {
   const normalizedSiteUrl = normalizeSiteUrl(siteUrl);
-  const authorizedSite = sites.find((site) => {
-    if (site.permissionLevel !== SITE_OWNER_PERMISSION) return false;
+  const matchingSites = sites.filter((site) => {
     try {
       return normalizeSiteUrl(site.siteUrl) === normalizedSiteUrl;
     } catch {
@@ -126,7 +125,13 @@ export function assertIndexingUrlAuthorized(
     }
   });
 
-  if (!authorizedSite) {
+  // Equivalent property spellings must not turn contradictory permission evidence
+  // into an owner grant merely because one matching entry claims ownership.
+  const permissions = new Set(matchingSites.map((site) => site.permissionLevel));
+  if (permissions.size > 1) {
+    throw new Error('Search Console returned conflicting permissions for the selected property.');
+  }
+  if (!permissions.has(SITE_OWNER_PERMISSION)) {
     throw new Error(
       'site_url must be a Search Console property where the authenticated Google account is an owner.',
     );

@@ -533,6 +533,14 @@ export async function listSites(
   if (!Array.isArray(entries) || !entries.every(isSiteEntry)) {
     throw new Error('Google Search Console sites.list response contains invalid siteEntry data.');
   }
+  const permissions = new Map<string, string>();
+  for (const entry of entries) {
+    const previous = permissions.get(entry.siteUrl);
+    if (previous !== undefined && previous !== entry.permissionLevel) {
+      throw new Error('Google Search Console sites.list returned conflicting permissions for the same property.');
+    }
+    permissions.set(entry.siteUrl, entry.permissionLevel);
+  }
   return entries;
 }
 

@@ -135,9 +135,22 @@ test('sites.get rejects undocumented permission levels', async () => {
 
 test('sites.list preserves all four documented permission levels', async () => {
   const levels = ['siteOwner', 'siteFullUser', 'siteRestrictedUser', 'siteUnverifiedUser'];
-  const sites = levels.map((permissionLevel) => ({ siteUrl: SITE, permissionLevel }));
+  const sites = levels.map((permissionLevel, index) => ({ siteUrl: `sc-domain:site-${index}.example.org`, permissionLevel }));
   const actual = await withMockFetch(() => jsonResponse({ siteEntry: sites }), () => listSites('offline-token'));
   assert.deepEqual(actual, sites);
+});
+
+test('sites.list rejects contradictory permissions for the same exact property', async () => {
+  const owner = { siteUrl: SITE, permissionLevel: 'siteOwner' };
+  const restricted = { siteUrl: SITE, permissionLevel: 'siteRestrictedUser' };
+  for (const siteEntry of [[owner, restricted], [restricted, owner]]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse({ siteEntry }), () => listSites('offline-token')),
+      /conflicting permissions for the same property/,
+    );
+  }
+  const repeated = [owner, { ...owner }];
+  assert.deepEqual(await withMockFetch(() => jsonResponse({ siteEntry: repeated }), () => listSites('offline-token')), repeated);
 });
 
 test('sites.get preserves all four documented permission levels', async () => {

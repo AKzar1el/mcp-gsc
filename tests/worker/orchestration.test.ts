@@ -5803,6 +5803,53 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('blocks indexing RPCs when equivalent property grants disagree', async () => {
+    const targetUrl = 'https://example.com/careers/engineer';
+    const property = 'https://example.com/careers/';
+    const originalFetch = globalThis.fetch;
+    let siteListCalls = 0;
+    let downstreamCalls = 0;
+    try {
+      globalThis.fetch = async (input) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'fixture-access-token', expires_in: 3600 });
+        }
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites') {
+          siteListCalls++;
+          return response({ siteEntry: [
+            { siteUrl: property, permissionLevel: 'siteOwner' },
+            { siteUrl: 'https://EXAMPLE.COM:443/careers/', permissionLevel: 'siteRestrictedUser' },
+          ] });
+        }
+        downstreamCalls++;
+        throw new Error('Unexpected downstream request');
+      };
+      for (const [index, name] of ['indexing.status', 'indexing.request', 'indexing.remove'].entries()) {
+        const googleId = `indexing-conflicting-grants-${index}`;
+        await saveUser(workerEnv, googleId, 'conflicting-grants@example.test', 'fixture-refresh-token');
+        const rpc = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': '2025-06-18',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: index + 1, method: 'tools/call',
+            params: { name, arguments: { site_url: property, url: targetUrl } } }),
+        }), workerEnv, { props: { google_id: googleId, email: 'conflicting-grants@example.test' } } as unknown as ExecutionContext);
+        expect(rpc.status).toBe(200);
+        const result = (await readMcpJsonRpc(rpc)).result as { isError?: boolean; content: Array<{ text: string }> };
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('conflicting permissions');
+      }
+      expect(siteListCalls).toBe(3);
+      expect(downstreamCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('bounds acknowledged indexing publish RPC receipts without retrying the write', async () => {
     const targetUrl = 'https://example.com/careers/engineer';
     const originalFetch = globalThis.fetch;
