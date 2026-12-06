@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes for the planned 0.5.0 release
+- Some formerly accepted inputs are now rejected by stricter safety/validation bounds (for example content-decay comparison periods above 240 days). Clients should shorten those requests.
+- Treat omitted provider rows as unknown, and allow null average-position values and position changes where Google does not report a position. Do not coerce these values to zero.
+- Registry-aware starters default to read-only access. Direct launchers retain the existing implicit read-write fallback; explicitly select the access mode you need.
+
 ### Added
 - Allow exact case-sensitive `query` filtering in overlap discovery and guided reviews, retaining competing pages and existing read quotas.
 - Allow exact case-sensitive `query` filtering in quick-win discovery and guided reviews, preserving existing scope and quotas.
