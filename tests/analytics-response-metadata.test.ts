@@ -128,6 +128,46 @@ test('querySearchAnalytics preserves inclusive date bounds and exact non-date ke
   assert.deepEqual(response.rows, dailyRows);
 });
 
+test('querySearchAnalytics rejects malformed and out-of-scope hourly dimension keys', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query', 'hour'], dataState: 'hourly_all',
+  };
+  for (const hour of [
+    'garbage', '2026-02-30T00:00:00-08:00', '2026-08-03T24:00:00-07:00',
+    '2026-08-03T10:30:00-07:00', '2026-08-03T10:00:01-07:00',
+    '2026-07-31T23:00:00-07:00', '2026-08-11T00:00:00-07:00',
+  ]) {
+    await assert.rejects(withMockFetch({ rows: [{ ...rows[0], keys: ['example query', hour] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /invalid hour dimension/i);
+  }
+});
+
+test('querySearchAnalytics preserves inclusive hourly bounds and distinct DST overlap keys', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, startDate: '2026-10-30', endDate: '2026-11-02',
+    dimensions: ['hour', 'query'], dataState: 'hourly_all',
+  };
+  const hourlyRows = [
+    '2026-10-30T00:00:00-07:00', '2026-11-01T01:00:00-07:00',
+    '2026-11-01T01:00:00-08:00', '2026-11-02T23:00:00-08:00',
+  ].map((hour) => ({ ...rows[0], keys: [hour, 'example query'] }));
+  const response = await withMockFetch({ rows: hourlyRows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query));
+  assert.deepEqual(response.rows, hourlyRows);
+});
+
+test('querySearchAnalytics rejects inconsistent date and hour dimensions', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['date', 'hour'], dataState: 'hourly_all',
+  };
+  const hourlyRow = { ...rows[0], keys: ['2026-08-03', '2026-08-03T23:00:00-07:00'] };
+  const response = await withMockFetch({ rows: [hourlyRow] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query));
+  assert.deepEqual(response.rows, [hourlyRow]);
+  await assert.rejects(withMockFetch({ rows: [{ ...hourlyRow, keys: ['2026-08-04', hourlyRow.keys[1]] }] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query)), /invalid hour dimension/i);
+});
+
 test('querySearchAnalytics rejects grouped keys contradicting exact page or query filters', async () => {
   const page = 'https://example.com/Guide';
   const query: SearchAnalyticsQuery = {

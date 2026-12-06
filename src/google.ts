@@ -1291,6 +1291,18 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid date dimension value outside the requested calendar scope.');
   }
+  const hourIndex = body.dimensions.indexOf('hour');
+  if (hourIndex !== -1 && rows.some((row) => {
+    const hour = row.keys![hourIndex];
+    // Google returns offset date-times for hourly buckets. Preserve the local
+    // date and offset (including both occurrences of a repeated DST hour).
+    const date = hour.slice(0, 10);
+    return !validIncompleteHour(hour) || hour.slice(14, 19) !== '00:00' ||
+      date < body.startDate || date > body.endDate ||
+      (dateIndex !== -1 && row.keys![dateIndex] !== date);
+  })) {
+    throw new Error('Search Analytics response contains an invalid hour dimension value outside the requested calendar scope.');
+  }
   // Exact page/query filters are case-sensitive, country/device are not.
   // Check only dimensions actually returned; hidden dimensions and RE2
   // filters cannot be verified here. Reject inconsistent responses as a whole.
