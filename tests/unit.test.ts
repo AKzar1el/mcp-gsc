@@ -633,6 +633,30 @@ test('shared exact-page filters reject normalization-prone raw inputs across rep
   assert.equal(CONTENT_DECAY_PAGE_URL_SCHEMA.parse(exact), exact);
 });
 
+test('preserved page URLs require explicit HTTP authority without userinfo', () => {
+  for (const url of [
+    'https:example.com/de/guide',
+    'https:/example.com/de/guide',
+    'https:///example.com/de/guide',
+    'https://@example.com/de/guide',
+    'https://:@example.com/de/guide',
+    'https://user:pass@example.com/de/guide',
+    'ftp://example.com/de/guide',
+  ]) {
+    assert.equal(PRESERVED_URL_SCHEMA.safeParse(url).success, false, url);
+    assert.equal(EXACT_PAGE_URL_SCHEMA.safeParse(url).success, false, url);
+    assert.equal(CONTENT_DECAY_PAGE_URL_SCHEMA.safeParse(url).success, false, url);
+  }
+  for (const url of [
+    'HTTPS://EXAMPLE.COM:443/de/@News?ref=%40#details',
+    'http://example.com/Guide%20Name',
+    'https://[::1]:8080/guide',
+  ]) {
+    assert.equal(PRESERVED_URL_SCHEMA.parse(url), url);
+    assert.equal(EXACT_PAGE_URL_SCHEMA.parse(url), url);
+  }
+});
+
 test('exact-page JSON Schema remains usable by clients compiling patterns without Unicode flags', () => {
   const descriptor = z.toJSONSchema(PRESERVED_URL_SCHEMA);
   const validPages = ['https://example.com/de/guide', 'https://example.com/de/my%20guide'];

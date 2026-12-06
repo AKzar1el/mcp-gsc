@@ -123,6 +123,26 @@ test('Shared URL authorization rejects raw characters silently normalized by URL
   }
 });
 
+test('Shared URL authorization rejects repaired HTTP authorities before containment', () => {
+  for (const url of [
+    'https:///example.com/jobs/engineer',
+    'https:////example.com/jobs/engineer',
+    'https://@example.com/jobs/engineer',
+    'https://:@example.com/jobs/engineer',
+  ]) {
+    assert.throws(() => assertIndexingRequestUrl(url), /fully qualified|userinfo/);
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty(url, ownerPrefix.siteUrl, 'inspection_url'),
+      /fully qualified|userinfo/,
+    );
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty('https://example.com/jobs/engineer', url),
+      /fully qualified|userinfo/,
+    );
+  }
+  assert.doesNotThrow(() => assertIndexingRequestUrl('HTTPS://EXAMPLE.COM:443/jobs/@engineer?ref=%40'));
+});
+
 test('Indexing API URL validation rejects fragments without restricting URL Inspection', () => {
   assert.throws(
     () => assertIndexingRequestUrl('https://example.com/jobs/engineer#details'),

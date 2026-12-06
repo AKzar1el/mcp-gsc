@@ -1,3 +1,5 @@
+import { hasExplicitHttpAuthority } from './http-url-authority';
+
 export interface SearchConsoleSite {
   siteUrl: string;
   permissionLevel: string;
@@ -14,6 +16,9 @@ function parseHttpUrl(value: string, fieldName: string): URL {
   // Reject ambiguous raw input before comparing a URL with its authorized property.
   if (/[\p{White_Space}\p{Cc}\\]/u.test(value)) {
     throw new Error(`${fieldName} must not contain raw whitespace, control characters, or backslashes.`);
+  }
+  if (!hasExplicitHttpAuthority(value)) {
+    throw new Error(`${fieldName} must be a fully qualified HTTP or HTTPS URL with an explicit authority and no userinfo.`);
   }
 
   let url: URL;
