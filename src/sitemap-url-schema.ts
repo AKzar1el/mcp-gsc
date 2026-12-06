@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasExplicitHttpAuthority } from './http-url-authority';
 
 export const SITEMAP_URL_SCHEMA = z
   .string()
@@ -9,6 +10,7 @@ export const SITEMAP_URL_SCHEMA = z
   )
   .url()
   .refine((value) => {
+    if (!hasExplicitHttpAuthority(value)) return false;
     try {
       const parsed = new URL(value);
       return (

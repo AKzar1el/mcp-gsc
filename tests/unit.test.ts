@@ -123,6 +123,7 @@ test('sitemap URL schema accepts absolute HTTP and HTTPS URLs', () => {
     'http://example.com/sitemap.xml',
     'https://example.com/sitemaps/news.xml?part=1',
     'https://example.com/sitemaps/news%23part.xml',
+    'https://example.com/sitemaps/@news.xml?part=1',
   ]) {
     assert.equal(SITEMAP_URL_SCHEMA.safeParse(url).success, true, url);
   }
@@ -134,6 +135,10 @@ test('sitemap URL schema rejects malformed, relative, and non-web URLs', () => {
     'not a url',
     'ftp://example.com/sitemap.xml',
     'sc-domain:example.com',
+    'https:example.com/sitemap.xml',
+    'https:/example.com/sitemap.xml',
+    'https:///example.com/sitemap.xml',
+    'https://@example.com/sitemap.xml',
     'https://user:password@example.com/sitemap.xml',
     'https://user@example.com/sitemap.xml',
     'https://example.com/sitemap.xml#section',
@@ -156,6 +161,7 @@ test('Search Console property schema accepts documented Domain and URL-prefix fo
     'https://example.com',
     'https://example.com/blog%3Fsection/',
     'https://example.com/path%5Cencoded/',
+    'https://example.com/@news/',
   ]) {
     assert.equal(SEARCH_CONSOLE_PROPERTY_SCHEMA.safeParse(property).success, true, property);
   }
@@ -167,6 +173,10 @@ test('Search Console property schema rejects malformed and unsupported identifie
     'example.com',
     '/relative/path/',
     'ftp://example.com/',
+    'https:example.com/',
+    'https:/example.com/',
+    'https:///example.com/',
+    'https://@example.com/',
     'https://user:pass@example.com/',
     ' sc-domain:example.com',
     'sc-domain:',
