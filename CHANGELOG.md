@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes for the planned 0.5.0 release
+- Some formerly accepted inputs are now rejected by stricter safety/validation bounds (for example content-decay comparison periods above 240 days). Clients should shorten those requests.
+- Treat omitted provider rows as unknown, and allow null average-position values and position changes where Google does not report a position. Do not coerce these values to zero.
+- Registry-aware starters default to read-only access. Direct launchers retain the existing implicit read-write fallback; explicitly select the access mode you need.
+
 ### Added
+- Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.
 - Add bounded query/page visibility shift diagnostics for distinct observed query, page and composite query-page populations without treating unreturned keys as zero.
 - Allow exact case-sensitive `query` filtering in overlap discovery and guided reviews, retaining competing pages and existing read quotas.
 - Allow exact case-sensitive `query` filtering in quick-win discovery and guided reviews, preserving existing scope and quotas.
@@ -48,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let the read-only weekly client-report MCP prompt guide bounded multi-country and multi-device digests without narrowing the combined Search Console segment or implying that single-value drilldowns retain those filters.
 
 ### Changed
+- Advertise a read-only default for clients honoring MCP Registry environment metadata without changing the legacy implicit launcher fallback or existing privileged configurations.
 - Keep the selected `query_contains` topic and `page_contains` URL section in `gsc-quick-win-review` follow-up guidance: exact-page `insights.page_queries` retains the topic, while exact-query `insights.query_pages` retains the URL-section filter and original country/device scope.
 - Reject repeated searcher-country or device values in every bounded MCP prompt list, including country codes duplicated with different case; prevent ambiguous repeated Google-side filter expressions before any provider call.
 - Let the country-movement review retain up to three combined searcher devices across both finalized comparison periods and the optional page drilldown using existing Google-side filterLists, without expanding API requests.
