@@ -88,6 +88,7 @@ function googleErrorDetailsFromText(text: string): {
   message?: string;
   status?: string;
   quotaMetrics?: string[];
+  hasQuotaViolation?: boolean;
 } {
   try {
     const data = JSON.parse(text) as {
@@ -127,12 +128,24 @@ function googleErrorDetailsFromText(text: string): {
         })
         .filter((metric): metric is string => typeof metric === 'string')
       : [];
+    // A typed QuotaFailure is quota evidence even when the status is
+    // PERMISSION_DENIED and no legacy reason or metric is provided.
+    const hasQuotaViolation = Array.isArray(data.error?.details) &&
+      data.error.details.some((entry) =>
+        entry?.['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure' &&
+        Array.isArray(entry.violations) && entry.violations.some((violation) => {
+          const record = asUnknownRecord(violation);
+          return record !== undefined &&
+            ['subject', 'description', 'quotaMetric', 'quota_metric', 'quotaId', 'quota_id'].some((field) =>
+              typeof record[field] === 'string' && record[field].trim().length > 0);
+        }));
     return {
       reasons: [...legacyReasons, ...structuredReasons]
         .filter((reason): reason is string => typeof reason === 'string'),
       ...(typeof data.error?.message === 'string' ? { message: data.error.message } : {}),
       ...(typeof data.error?.status === 'string' ? { status: data.error.status } : {}),
       ...(quotaMetrics.length > 0 ? { quotaMetrics } : {}),
+      ...(hasQuotaViolation ? { hasQuotaViolation } : {}),
     };
   } catch {
     return { reasons: [] };
@@ -1095,10 +1108,10 @@ export async function inspectUrlsSequentially(
         ? googleErrorDetailsFromText(message.slice(google403Prefix.length))
         : undefined;
       const isQuota403 = google403 !== undefined &&
-        (google403.status === 'RESOURCE_EXHAUSTED' ||
+        (google403.status === 'RESOURCE_EXHAUSTED' || google403.hasQuotaViolation ||
           google403.reasons.some(
             (reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason) ||
-              reason === 'quotaExceeded' || reason === 'RATE_LIMIT_EXCEEDED',
+              reason === 'quotaExceeded' || reason === 'QUOTA_EXCEEDED' || reason === 'RATE_LIMIT_EXCEEDED',
           ));
       if (/^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
         quotaExhausted = true;

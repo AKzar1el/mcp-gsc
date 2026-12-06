@@ -1505,6 +1505,39 @@ for (const scenario of [
     stops: true,
   },
   {
+    label: 'modern HTTP 403 Google ErrorInfo quota exhausted', status: 403,
+    body: JSON.stringify({ error: {
+      status: 'PERMISSION_DENIED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'QUOTA_EXCEEDED' }],
+    } }),
+    stops: true,
+  },
+  {
+    label: 'modern HTTP 403 Google QuotaFailure violation', status: 403,
+    body: JSON.stringify({ error: {
+      status: 'PERMISSION_DENIED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+        violations: [{ subject: 'project', description: 'Daily inspection quota exhausted' }] }],
+    } }),
+    stops: true,
+  },
+  {
+    label: 'malformed HTTP 403 Google QuotaFailure', status: 403,
+    body: JSON.stringify({ error: {
+      status: 'PERMISSION_DENIED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [null, {}] }],
+    } }),
+    stops: false,
+  },
+  {
+    label: 'unrelated HTTP 403 detail with violations', status: 403,
+    body: JSON.stringify({ error: {
+      status: 'PERMISSION_DENIED',
+      details: [{ '@type': 'type.googleapis.com/example.OtherInfo', violations: [{ subject: 'project' }] }],
+    } }),
+    stops: false,
+  },
+  {
     label: 'unrelated HTTP 403 detail type is not a quota reason', status: 403,
     body: JSON.stringify({ error: {
       status: 'PERMISSION_DENIED',
