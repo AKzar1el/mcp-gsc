@@ -37,6 +37,7 @@ export const TOOL_RATE_LIMIT_POLICIES = {
       'indexing.list_pages',
       'analytics.compare',
       'diagnostics.incident_timeline',
+      'diagnostics.query_page_shift',
     ],
     // GSC measures Search Analytics short-term load in 10-minute windows.
     windowMs: 10 * MINUTE_MS,
@@ -108,6 +109,7 @@ const TOOL_RATE_LIMIT_UNITS: Partial<Record<RateLimitedToolName, number>> = {
   'analytics.compare': 8,
   // Registration reserves the actual 1-3 initial requests; this documents the maximum.
   'diagnostics.incident_timeline': 3,
+  'diagnostics.query_page_shift': 12,
 };
 
 const POLICY_BY_TOOL = new Map<string, ToolRateLimitPolicy>(

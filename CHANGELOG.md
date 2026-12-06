@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.
+- Add bounded query/page visibility shift diagnostics for distinct observed query, page and composite query-page populations without treating unreturned keys as zero.
 - Allow exact case-sensitive `query` filtering in overlap discovery and guided reviews, retaining competing pages and existing read quotas.
 - Allow exact case-sensitive `query` filtering in quick-win discovery and guided reviews, preserving existing scope and quotas.
 - Let exact-query traffic-drop triage recommend a separately justified same-scope 28-day content-decay assessment instead of the optional matched-week page comparison, retaining history and quota boundaries.
