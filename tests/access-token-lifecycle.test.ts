@@ -246,6 +246,57 @@ test('GoogleAccessTokenLifecycle ignores a stale revoked-grant failure after rec
   assert.deepEqual(refreshedGrants, ['old-grant', 'new-grant']);
 });
 
+test('GoogleAccessTokenLifecycle joins the replacement grant after a stale storage failure', async () => {
+  let reads = 0;
+  let rejectOld!: (error: Error) => void;
+  let resolveNew!: (tokens: { access_token: string; expires_in: number }) => void;
+  let newStarted!: () => void;
+  const newStartedPromise = new Promise<void>((resolve) => { newStarted = resolve; });
+  const refreshedGrants: string[] = [];
+  const fixture = createLifecycle({
+    getDecryptedRefreshToken: async () => {
+      reads += 1;
+      if (reads === 1) return new Promise((_resolve, reject) => { rejectOld = reject; });
+      return 'new-grant';
+    },
+    refreshAccessToken: async (refreshToken) => {
+      refreshedGrants.push(refreshToken);
+      newStarted();
+      return new Promise((resolve) => { resolveNew = resolve; });
+    },
+  });
+
+  const oldRequest = fixture.lifecycle.getAccessToken('user-a');
+  fixture.lifecycle.invalidate('user-a');
+  const newRequest = fixture.lifecycle.getAccessToken('user-a');
+  await newStartedPromise;
+  const results = Promise.all([oldRequest, newRequest]);
+  rejectOld(new Error('stale credential read failed'));
+  resolveNew({ access_token: 'new-access', expires_in: 3_600 });
+
+  assert.deepEqual(await results, ['new-access', 'new-access']);
+  assert.equal(await fixture.lifecycle.getAccessToken('user-a'), 'new-access');
+  assert.equal(reads, 2);
+  assert.deepEqual(refreshedGrants, ['new-grant']);
+});
+
+test('GoogleAccessTokenLifecycle propagates current storage errors and permits a later retry', async () => {
+  let reads = 0;
+  const fixture = createLifecycle({
+    getDecryptedRefreshToken: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('current credential read failed');
+      return 'refresh-token';
+    },
+  });
+
+  await assert.rejects(fixture.lifecycle.getAccessToken('user-a'), /current credential read failed/);
+  assert.equal(fixture.refreshCalls, 0);
+  assert.equal(await fixture.lifecycle.getAccessToken('user-a'), 'access-token-1');
+  assert.equal(reads, 2);
+  assert.equal(fixture.refreshCalls, 1);
+});
+
 test('GoogleAccessTokenLifecycle gives reconnect guidance without deleting stored credentials', async () => {
   const fixture = createLifecycle({
     refreshAccessToken: async () => {
