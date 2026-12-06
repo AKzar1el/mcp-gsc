@@ -2945,6 +2945,31 @@ test('getSitemap: omits Google\'s deprecated indexed count', async () => {
 // ---------------------------------------------------------------------------
 // Advanced SEO opportunity analysis methods
 
+test('insight rankings use exact query and page keys to break metric ties', () => {
+  const composed = '\u00e9';
+  const decomposed = 'e\u0301';
+  const queries = [composed, decomposed];
+  const pages = queries.map(key => `https://example.com/${key}`);
+  const rows = queries.flatMap(query => pages.map(page => ({
+    keys: [query, page], clicks: 20, impressions: 200, ctr: 0.1, position: 12,
+  })));
+  const previous = pages.map(page => ({
+    keys: [page], clicks: 40, impressions: 200, ctr: 0.2, position: 10,
+  }));
+  const recent = previous.map(row => ({ ...row, clicks: 20, ctr: 0.1 }));
+  for (const source of [rows, [...rows].reverse()]) {
+    assert.deepEqual(processQuickWins(source, 100, 8, 20).map(row => [row.query, row.page]),
+      [decomposed, composed].flatMap(query => [...pages].reverse().map(page => [query, page])));
+    const overlap = processCannibalization(source, 100, 10);
+    assert.deepEqual(overlap.map(row => row.query), [decomposed, composed]);
+    assert.deepEqual(overlap.map(row => row.pages.map(page => page.page)),
+      [[...pages].reverse(), [...pages].reverse()]);
+  }
+  for (const source of [previous, [...previous].reverse()]) {
+    assert.deepEqual(processContentDecay(recent, source).map(row => row.page), [...pages].reverse());
+  }
+});
+
 test('processQuickWins: filters queries ranking 8-20 with min impressions and sorts by impressions', () => {
   const rows = [
     { keys: ['query1', 'page1'], clicks: 5, impressions: 50, ctr: 0.1, position: 10 }, // low impressions

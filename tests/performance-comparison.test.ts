@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { processPerformanceComparison } from '../src/google';
 
+test('performance comparison orders distinct collation-equivalent keys independently of source order', () => {
+  const composed = '\u00e9';
+  const decomposed = 'e\u0301';
+  const rows = [composed, decomposed].map(key => ({
+    keys: [key], clicks: 20, impressions: 100, ctr: 0.2, position: 9,
+  }));
+  const baseline = rows.map(row => ({ ...row, clicks: 10, ctr: 0.1 }));
+  for (const source of [rows, [...rows].reverse()]) {
+    assert.deepEqual(processPerformanceComparison(source, baseline).map(row => row.key),
+      [decomposed, composed]);
+  }
+});
+
 test('processPerformanceComparison represents explicit zero baselines accurately and ignores one-sided rows', () => {
   const comparisons = processPerformanceComparison(
     [

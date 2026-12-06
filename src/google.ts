@@ -847,6 +847,11 @@ export interface SearchAnalyticsRow {
 
 export type PositionedSearchAnalyticsRow = SearchAnalyticsRow & { position: number };
 
+/** Stable total ordering for exact provider keys, including distinct Unicode spellings. */
+export function compareExactSearchAnalyticsKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function hasRecordedPosition(
   row: SearchAnalyticsRow,
 ): row is PositionedSearchAnalyticsRow {
@@ -1546,8 +1551,8 @@ export function processQuickWins(
       (a, b) =>
         b.impressions - a.impressions ||
         a.position - b.position ||
-        (a.keys?.[0] ?? '').localeCompare(b.keys?.[0] ?? '') ||
-        (a.keys?.[1] ?? '').localeCompare(b.keys?.[1] ?? ''),
+        compareExactSearchAnalyticsKeys(a.keys?.[0] ?? '', b.keys?.[0] ?? '') ||
+        compareExactSearchAnalyticsKeys(a.keys?.[1] ?? '', b.keys?.[1] ?? ''),
     )
     .map((row) => ({
       query: row.keys![0],
@@ -1622,7 +1627,7 @@ export function processCannibalization(
         total_impressions: totalImpressions,
         aggregation_scope: 'observed_query_page_rows',
         pages: competingPages.sort(
-          (a, b) => b.impressions - a.impressions || a.page.localeCompare(b.page),
+          (a, b) => b.impressions - a.impressions || compareExactSearchAnalyticsKeys(a.page, b.page),
         ),
       });
     }
@@ -1632,7 +1637,7 @@ export function processCannibalization(
     .sort(
       (a, b) =>
         b.total_impressions - a.total_impressions ||
-        a.query.localeCompare(b.query),
+        compareExactSearchAnalyticsKeys(a.query, b.query),
     );
 }
 
@@ -1806,7 +1811,7 @@ export function processContentDecay(
       classificationOrder[a.classification] -
         classificationOrder[b.classification] ||
       a.click_difference - b.click_difference ||
-      a.page.localeCompare(b.page),
+      compareExactSearchAnalyticsKeys(a.page, b.page),
   );
 }
 
@@ -2783,7 +2788,7 @@ export function processPerformanceComparison(
     (a, b) =>
       Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks) ||
       Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions) ||
-      a.key.localeCompare(b.key),
+      compareExactSearchAnalyticsKeys(a.key, b.key),
   );
 }
 

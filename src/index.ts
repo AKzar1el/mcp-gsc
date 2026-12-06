@@ -21,6 +21,7 @@ import {
   querySearchAnalytics,
   querySearchAnalyticsPaginated,
   assertComparableSearchAnalyticsAggregation,
+  compareExactSearchAnalyticsKeys,
   addSite,
   deleteSite,
   submitSitemap,
@@ -4572,37 +4573,37 @@ class GscMcpRuntime {
               - Math.abs(a.period_a.clicks / periodADays - a.period_b.clicks / periodBDays)
             || Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks)
             || Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         } else if (sort_by === 'absolute_click_percentage_change') {
           comparison.sort((a, b) =>
             Math.abs((b.period_a.clicks - b.period_b.clicks) / b.period_b.clicks)
               - Math.abs((a.period_a.clicks - a.period_b.clicks) / a.period_b.clicks)
             || Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         } else if (sort_by === 'absolute_impression_change') {
           comparison.sort((a, b) =>
             Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions)
             || Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         } else if (sort_by === 'absolute_daily_impression_change') {
           comparison.sort((a, b) =>
             Math.abs(b.period_a.impressions / periodADays - b.period_b.impressions / periodBDays)
               - Math.abs(a.period_a.impressions / periodADays - a.period_b.impressions / periodBDays)
             || Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions)
             || Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         } else if (sort_by === 'absolute_ctr_change') {
           comparison.sort((a, b) =>
             Math.abs(b.period_a.ctr - b.period_b.ctr)
               - Math.abs(a.period_a.ctr - a.period_b.ctr)
             || Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         } else if (sort_by === 'absolute_position_change') {
           comparison.sort((a, b) =>
             Math.abs(b.period_a.position! - b.period_b.position!)
               - Math.abs(a.period_a.position! - a.period_b.position!)
             || Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions)
-            || a.key.localeCompare(b.key));
+            || compareExactSearchAnalyticsKeys(a.key, b.key));
         }
         const observedKeys = (rows: typeof sourceA.rows) => new Set(
           rows.filter((row) => (row.keys?.length ?? 0) > 0)
@@ -4617,7 +4618,7 @@ class GscMcpRuntime {
             .filter((row) => row.keys !== undefined && row.keys.length > 0
               && !otherKeys.has(row.keys[0]))
             .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks
-              || a.keys![0].localeCompare(b.keys![0]))
+              || compareExactSearchAnalyticsKeys(a.keys![0], b.keys![0]))
             .filter((row) => {
               const key = row.keys![0];
               if (seen.has(key)) return false;

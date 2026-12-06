@@ -9395,6 +9395,65 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('keeps exact-key comparison pages and one-sided samples stable across reordered ties', async () => {
+    await saveUser(workerEnv, 'exact-tie-user', 'exact-tie@example.test', 'exact-tie-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'exact-tie-user', email: 'exact-tie@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const tools = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const composed = '\u00e9';
+    const decomposed = 'e\u0301';
+    let reverse = false;
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) {
+          return response({ access_token: 'exact-tie-access', expires_in: 3600 });
+        }
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query') {
+          const body = JSON.parse(String(init?.body)) as { startDate: string };
+          const current = body.startDate === '2026-09-01';
+          const keys = [composed, decomposed, ...(current ? [composed + ' only', decomposed + ' only'] : [])];
+          if (reverse) keys.reverse();
+          return response({ rows: keys.map(key => ({
+            keys: [key], clicks: current ? 20 : 10, impressions: 100,
+            ctr: current ? 0.2 : 0.1, position: 9,
+          })) });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      const args = {
+        site_url: 'sc-domain:example.com',
+        start_date_a: '2026-09-01', end_date_a: '2026-09-07',
+        start_date_b: '2026-08-25', end_date_b: '2026-08-31',
+        dimension: 'query', search_type: 'web', data_state: 'final',
+        sort_by: 'absolute_ctr_change', limit: 1, observed_only_sample_limit: 1,
+      };
+      type Result = { structuredContent: {
+        comparisons: Array<{ key: string }>;
+        observed_dimension_overlap: { period_a_only_samples: Array<{ key: string }> };
+        result_page: { next_start_row?: number };
+      } };
+      const first = await tools['analytics.compare'].handler(args) as Result;
+      expect(first.structuredContent.comparisons.map(row => row.key)).toEqual([decomposed]);
+      expect(first.structuredContent.observed_dimension_overlap.period_a_only_samples.map(row => row.key))
+        .toEqual([decomposed + ' only']);
+      expect(first.structuredContent.result_page.next_start_row).toBe(1);
+      reverse = true;
+      const second = await tools['analytics.compare'].handler({ ...args, start_row: 1 }) as Result;
+      expect(second.structuredContent.comparisons.map(row => row.key)).toEqual([composed]);
+      expect(second.structuredContent.observed_dimension_overlap.period_a_only_samples.map(row => row.key))
+        .toEqual([decomposed + ' only']);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('ranks impression-only visibility movers using raw or daily impressions without extra requests', async () => {
     await saveUser(workerEnv, 'impression-sort-user', 'impression-sort@example.test', 'impression-sort-refresh');
     const server = await createGscMcpServer(
