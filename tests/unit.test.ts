@@ -753,6 +753,25 @@ test('crypto: rejects malformed TOKEN_ENCRYPTION_KEY base64 without exposing it'
   );
 });
 
+test('crypto: rejects noncanonical AES key aliases on both encryption and decryption', async () => {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const key = Buffer.alloc(32, 1).toString('base64');
+  const lastSextet = alphabet.indexOf(key.at(-2)!);
+  const { ciphertext, iv } = await encryptToken('secret', key);
+  for (const unusedBits of [1, 2, 3]) {
+    const alias = `${key.slice(0, -2)}${alphabet[lastSextet + unusedBits]}=`;
+    assert.deepEqual(Buffer.from(alias, 'base64'), Buffer.from(key, 'base64'));
+    const assertRedacted = (error: Error) => {
+      assert.match(error.message, /Invalid TOKEN_ENCRYPTION_KEY configuration/);
+      assert.equal(error.message.includes(alias), false);
+      return true;
+    };
+    await assert.rejects(() => encryptToken('secret', alias), assertRedacted);
+    await assert.rejects(() => decryptToken(ciphertext, iv, alias), assertRedacted);
+  }
+  assert.equal(await decryptToken(ciphertext, iv, key), 'secret');
+});
+
 test('crypto: each encryption uses a fresh IV and ciphertext', async () => {
   const key = makeKey();
   const a = await encryptToken('same-plaintext', key);

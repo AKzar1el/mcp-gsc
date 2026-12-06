@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Some formerly accepted inputs are now rejected by stricter safety/validation bounds (for example content-decay comparison periods above 240 days). Clients should shorten those requests.
 - Treat omitted provider rows as unknown, and allow null average-position values and position changes where Google does not report a position. Do not coerce these values to zero.
 - Registry-aware starters default to read-only access. Direct launchers retain the existing implicit read-write fallback; explicitly select the access mode you need.
+- Direct Worker deployments now require the same canonical padded Base64 encryption-key encoding as the npm launcher. If an existing key uses noncanonical padding bits, re-encode the same decoded 32 bytes; do not generate a replacement key, which would make stored tokens unreadable.
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
