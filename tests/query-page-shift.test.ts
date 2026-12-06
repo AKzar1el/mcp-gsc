@@ -267,6 +267,30 @@ test('long synthetic keys trigger bounded response without silently claiming com
   assert.equal(result.analyses[0].rankings_truncated, true);
 });
 
+test('byte-budget pruning preserves ranked evidence across dimensions and marks affected rankings', () => {
+  const buildSource = (dimension: 'query' | 'page'): ShiftAnalysisInput => {
+    const keys = Array.from({ length: 4 }, (_, i) => `${dimension}-${i}-${'x'.repeat(4_000)}`);
+    return {
+      dimension,
+      earlier: source(keys.map((key, i) => row([key], 100 - i, 1_000 - i, 3))),
+      later: source(keys.map((key, i) => row([key], 1, 20, 9 - i))),
+    };
+  };
+  const sources = [buildSource('query'), buildSource('page')];
+  const result = report(sources, { limit: 10 });
+  assert.equal(result.output_byte_limit_reached, true);
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength <= 44_000);
+  for (const analysis of result.analyses) {
+    assert.equal(analysis.observed_keys.common, 4);
+    assert.equal(analysis.rankings_truncated, true);
+    for (const ranking of Object.values(analysis.ranked_declines)) {
+      assert.ok(ranking.length > 0 && ranking.length < 4);
+      assert.equal(ranking[0].keys[0], `${analysis.dimension}-0-${'x'.repeat(4_000)}`);
+    }
+  }
+  assert.deepEqual(result, report(sources, { limit: 10 }));
+});
+
 test('provider pagination rejects a duplicate dimension tuple across pages', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ rows: [row(['repeat'], 1, 10, 2), row(['other'], 1, 10, 3)], responseAggregationType: 'byProperty' });
