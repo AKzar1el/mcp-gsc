@@ -61,7 +61,8 @@ function normalizeSiteUrl(siteUrl: string): string {
   }
 
   const parsed = parseHttpUrl(siteUrl, 'site_url');
-  if (parsed.search || parsed.hash) {
+  // URL.search and URL.hash are empty even when a bare delimiter is present.
+  if (/[?#]/.test(siteUrl)) {
     throw new Error('site_url must not include a query string or fragment.');
   }
   return parsed.href;
@@ -135,8 +136,8 @@ export function assertIndexingUrlAuthorized(
 }
 
 export function assertIndexingRequestUrl(url: string): void {
-  const parsed = parseHttpUrl(url, 'url');
-  if (parsed.hash) {
+  parseHttpUrl(url, 'url');
+  if (url.includes('#')) {
     throw new Error('url must not include a fragment for the Indexing API.');
   }
 }

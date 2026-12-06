@@ -144,13 +144,20 @@ test('Shared URL authorization rejects repaired HTTP authorities before containm
 });
 
 test('Indexing API URL validation rejects fragments without restricting URL Inspection', () => {
-  assert.throws(
-    () => assertIndexingRequestUrl('https://example.com/jobs/engineer#details'),
-    /fragment/,
-  );
-  assert.doesNotThrow(() =>
-    assertIndexingRequestUrl('https://example.com/jobs/engineer?ref=job'),
-  );
+  for (const url of [
+    'https://example.com/jobs/engineer#details',
+    'https://example.com/jobs/engineer#',
+    'https://example.com/jobs/engineer?ref=job#',
+  ]) {
+    assert.throws(() => assertIndexingRequestUrl(url), /fragment/);
+  }
+  for (const url of [
+    'https://example.com/jobs/engineer?ref=job',
+    'https://example.com/jobs/engineer?',
+    'https://example.com/jobs/engineer%23details?ref=%23',
+  ]) {
+    assert.doesNotThrow(() => assertIndexingRequestUrl(url));
+  }
   assert.doesNotThrow(() =>
     assertUrlWithinSearchConsoleProperty(
       'https://example.com/jobs/engineer#details',
@@ -158,6 +165,22 @@ test('Indexing API URL validation rejects fragments without restricting URL Insp
       'inspection_url',
     ),
   );
+});
+
+test('URL-prefix property authorization rejects even empty query and fragment delimiters', () => {
+  for (const suffix of ['?', '#', '?ref=job', '#details']) {
+    const property = `${ownerPrefix.siteUrl}${suffix}`;
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty(property, property, 'inspection_url'),
+      /site_url must not include a query string or fragment/,
+    );
+    assert.throws(
+      () => assertIndexingUrlAuthorized(property, property, [{ ...ownerPrefix, siteUrl: property }]),
+      /site_url must not include a query string or fragment/,
+    );
+  }
+  const encodedProperty = 'https://example.com/jobs/%3F%23/';
+  assertAuthorized(`${encodedProperty}engineer`, encodedProperty, [{ ...ownerPrefix, siteUrl: encodedProperty }]);
 });
 
 test('Search Console URL containment accepts URL-prefix descendants and Domain-property subdomains', () => {
