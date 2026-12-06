@@ -442,22 +442,24 @@ export function buildShiftReport(input: {
       'Differences in earlier-only/later-only returned keys indicate changed observed sample composition, not verified appearances, disappearances or deindexing.',
     ],
   };
-  // Long Google queries/URLs make count-only bounds insufficient. Remove ranked
-  // evidence last-first until the entire structured response fits safely.
+  // Long Google queries/URLs make count-only bounds insufficient. Trim tails
+  // from the longest lists first so earlier dimensions cannot starve others.
+  const lists = analyses.flatMap((analysis) => [
+    { items: analysis.ranked_declines.average_position, ranked: true, analysis },
+    { items: analysis.ranked_declines.impressions, ranked: true, analysis },
+    { items: analysis.ranked_declines.clicks, ranked: true, analysis },
+    { items: analysis.observed_only_samples.later, ranked: false, analysis },
+    { items: analysis.observed_only_samples.earlier, ranked: false, analysis },
+  ]);
   const bytes = () => new TextEncoder().encode(JSON.stringify(result)).byteLength;
   while (bytes() > 44_000) {
-    const lists = analyses.flatMap((analysis) => [
-      analysis.ranked_declines.average_position,
-      analysis.ranked_declines.impressions,
-      analysis.ranked_declines.clicks,
-      analysis.observed_only_samples.later,
-      analysis.observed_only_samples.earlier,
-    ]);
-    const candidate = lists.find((items) => items.length > 0);
+    const candidate = lists.reduce<typeof lists[number] | undefined>((longest, list) =>
+      list.items.length > (longest?.items.length ?? 0) ? list : longest, undefined);
     if (!candidate) {
       throw new Error('Shift report metadata exceeds the response byte budget.');
     }
-    candidate.pop();
+    candidate.items.pop();
+    if (candidate.ranked) candidate.analysis.rankings_truncated = true;
     result.output_byte_limit_reached = true;
   }
   return result;
