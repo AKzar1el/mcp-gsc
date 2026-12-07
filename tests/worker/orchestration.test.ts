@@ -8307,6 +8307,55 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('retains provider-filtered Unicode page matches in content-decay gains and losses', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'decay-unicode-scope-user', email: 'decay-unicode-scope@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    // Unicode case folding can equate final sigma and sigma, whereas JS
+    // toLowerCase().includes() does not. Google owns the substring scope.
+    const expression = '/\u03c3/';
+    const declining = 'https://example.com/\u03c2/declining';
+    const gaining = 'https://example.com/\u03c2/gaining';
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toContain('/searchAnalytics/query');
+        expect(JSON.parse(String(init?.body)).dimensionFilterGroups).toEqual([{
+          groupType: 'and', filters: [{ dimension: 'page', operator: 'contains', expression }],
+        }]);
+        requests += 1;
+        const recent = requests === 1;
+        return response({ rows: [
+          { keys: [declining], clicks: recent ? 10 : 50, impressions: 200, ctr: recent ? 0.05 : 0.25, position: 7 },
+          { keys: [gaining], clicks: recent ? 30 : 10, impressions: 200, ctr: recent ? 0.15 : 0.05, position: 7 },
+        ] });
+      };
+      const result = await registered['insights.content_decay'].handler({
+        site_url: 'sc-domain:example.com', compare_days: 14, page_contains: expression,
+      }) as { structuredContent: {
+        assessment_count: number;
+        observed_page_overlap: { comparable_count: number };
+        observed_click_loss: { all_declining_pages: number };
+        observed_click_gain: { all_gaining_pages: number; gaining_page_count: number };
+        decay_results: Array<{ page: string }>;
+      } };
+      expect(result.structuredContent.observed_page_overlap.comparable_count).toBe(2);
+      expect(result.structuredContent.assessment_count).toBe(1);
+      expect(result.structuredContent.decay_results.map(row => row.page)).toEqual([declining]);
+      expect(result.structuredContent.observed_click_loss.all_declining_pages).toBe(40);
+      expect(result.structuredContent.observed_click_gain).toMatchObject({ all_gaining_pages: 20, gaining_page_count: 1 });
+      expect(requests).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('distinguishes observed missing-period pages from comparable content-decay rows', async () => {
     const server = await createGscMcpServer(
       workerEnv,

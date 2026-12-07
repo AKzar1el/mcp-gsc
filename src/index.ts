@@ -3998,12 +3998,12 @@ class GscMcpRuntime {
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
         assertComparableSearchAnalyticsAggregation(recentSource, previousSource);
-        const pageFilter = page_contains?.toLowerCase();
+        // Both sources are already scoped at Google and checked by
+        // querySearchAnalytics. Local Unicode case folding can disagree with
+        // Google's matching and silently discard observed pages.
         const decayResults = processContentDecay(
           recentSource.rows,
           previousSource.rows,
-        ).filter((result) =>
-          !pageFilter || result.page.toLowerCase().includes(pageFilter)
         );
         const observedPages = (rows: typeof recentSource.rows) => new Set(
           rows.filter((row) => row.keys?.[0])
@@ -4017,7 +4017,6 @@ class GscMcpRuntime {
           .map((row) => [row.keys![0], row.clicks] as const));
         const observedGains = previousSource.rows.reduce((summary, row) => {
           if (!row.keys?.[0]) return summary;
-          if (pageFilter && !row.keys[0].toLowerCase().includes(pageFilter)) return summary;
           const recentClicks = recentClicksByPage.get(row.keys[0]);
           if (recentClicks !== undefined && recentClicks > row.clicks) {
             summary.clicks += recentClicks - row.clicks;
