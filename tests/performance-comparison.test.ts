@@ -75,3 +75,23 @@ test('processPerformanceComparison retains observed clicks without an average-po
   assert.equal(comparisons[0].diff.position, null);
   assert.equal(comparisons[1].diff.position, null);
 });
+
+test('performance comparisons require impression-backed positions of at least one', () => {
+  const keys = ['zero position', 'fractional placeholder', 'zero impressions', 'valid'];
+  const current = keys.map((key, index) => ({
+    keys: [key], clicks: index === 2 ? 0 : 5, impressions: index === 2 ? 0 : 100,
+    ctr: index === 2 ? 0 : 0.05, position: [0, 0.5, 6, 1][index],
+  }));
+  const baseline = keys.map(key => ({ keys: [key], clicks: 4, impressions: 100, ctr: 0.04, position: 4 }));
+  for (const [a, b] of [[current, baseline], [baseline, current]]) {
+    const comparisons = processPerformanceComparison(a, b);
+    const byKey = new Map(comparisons.map(row => [row.key, row]));
+    for (const key of keys.slice(0, 3)) {
+      const row = byKey.get(key)!;
+      assert.equal(a === current ? row.period_a.position : row.period_b.position, null, key);
+      assert.equal(row.diff.position, null, key);
+      assert.equal(row.diff.clicks, a.find(item => item.keys[0] === key)!.clicks - b.find(item => item.keys[0] === key)!.clicks);
+    }
+    assert.equal(byKey.get('valid')!.diff.position, a === current ? -3 : 3);
+  }
+});

@@ -2852,6 +2852,12 @@ function calculatePercentageChange(current: number, baseline: number): number | 
   return Math.round(((current - baseline) / baseline) * 1000) / 10;
 }
 
+function comparableAveragePosition(row: SearchAnalyticsRow): number | null {
+  // Average position starts at one and requires observed impressions.
+  return row.impressions > 0 && row.position !== undefined &&
+    Number.isFinite(row.position) && row.position >= 1 ? row.position : null;
+}
+
 export function processPerformanceComparison(
   rowsA: SearchAnalyticsRow[],
   rowsB: SearchAnalyticsRow[],
@@ -2864,7 +2870,7 @@ export function processPerformanceComparison(
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
@@ -2876,7 +2882,7 @@ export function processPerformanceComparison(
     const clicksA = row.clicks;
     const impsA = row.impressions;
     const ctrA = row.ctr;
-    const posA = row.position ?? null;
+    const posA = comparableAveragePosition(row);
 
     const b = mapB.get(searchAnalyticsDimensionIdentity(dimension, key));
     if (!b) continue;

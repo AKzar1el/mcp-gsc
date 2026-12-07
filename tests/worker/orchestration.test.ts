@@ -9705,6 +9705,10 @@ describe('Worker orchestration', () => {
               ...(recent ? {} : { position: 20 }) },
             { keys: ['zero-impression baseline'], clicks: recent ? 10 : 0, impressions: recent ? 1000 : 0,
               ctr: recent ? 0.01 : 0, position: recent ? 1 : 30 },
+            { keys: ['zero-position baseline'], clicks: 6, impressions: 100, ctr: 0.06,
+              position: recent ? 8 : 0 },
+            { keys: ['fractional-position current'], clicks: 6, impressions: 100, ctr: 0.06,
+              position: recent ? 0.5 : 6 },
           ] });
         }
         throw new Error(`Unexpected outbound request: ${url}`);
@@ -9731,12 +9735,18 @@ describe('Worker orchestration', () => {
       }) as Result;
       expect(secondPage.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['precise shift']);
+      const general = await tools['analytics.compare'].handler({
+        ...args, sort_by: 'absolute_click_change', limit: 10,
+      }) as Result;
+      for (const key of ['zero-impression baseline', 'zero-position baseline', 'fractional-position current']) {
+        expect(general.structuredContent.comparisons.find((row) => row.key === key)?.diff.position).toBeNull();
+      }
       expect(sorted.structuredContent.comparison_note).toContain('not a live ranking');
       const unsupported = await tools['analytics.compare'].handler({
         ...args, search_type: 'discover', dimension: 'page', sort_by: 'absolute_position_change',
       }) as Result;
       expect(unsupported.isError).toBe(true);
-      expect(requests).toHaveLength(4);
+      expect(requests).toHaveLength(6);
     } finally {
       globalThis.fetch = originalFetch;
     }
