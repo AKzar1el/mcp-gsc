@@ -130,6 +130,25 @@ test('paginator rejects case aliases of country and device across pages', async 
   });
 });
 
+test('paginator rejects alternate offset spellings of the same hourly tuple across pages', async () => {
+  const query: PaginatedSearchAnalyticsQuery = {
+    ...baseQuery, endDate: '2026-01-03', dimensions: ['query', 'hour'], dataState: 'hourly_all',
+  };
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE).map((row, i) => ({
+    ...row, keys: [`query-${i}`, '2026-01-02T08:00:00-08:00'],
+  }));
+  await withMockAnalyticsPages(new Map([
+    [0, firstPage],
+    [SEARCH_ANALYTICS_PAGE_SIZE, [{ ...firstPage[0], keys: ['query-0', '2026-01-02T16:00:00Z'] }]],
+  ]), async (startRows) => {
+    await assert.rejects(
+      querySearchAnalyticsPaginated('token', 'sc-domain:example.com', query),
+      /duplicate dimension tuple/i,
+    );
+    assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+  });
+});
+
 test('paginator rejects duplicate tuples within a page but preserves distinct compound keys', async () => {
   const row = makeRows(1)[0];
   const distinct = [

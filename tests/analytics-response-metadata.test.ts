@@ -190,6 +190,19 @@ test('querySearchAnalytics preserves inclusive hourly bounds and distinct DST ov
   assert.deepEqual(response.rows, hourlyRows);
 });
 
+test('querySearchAnalytics rejects alternate offset spellings of the same hourly tuple', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query', 'hour'], dataState: 'hourly_all',
+  };
+  const first = { ...rows[0], keys: ['Exact Query', '2026-08-03T08:00:00-07:00'] };
+  const alias = { ...first, keys: ['Exact Query', '2026-08-03T15:00:00Z'] };
+  await assert.rejects(withMockFetch({ rows: [first, alias] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query)), /duplicate dimension tuple/i);
+  const distinct = [first, { ...alias, keys: ['exact query', alias.keys[1]] }];
+  assert.deepEqual((await withMockFetch({ rows: distinct }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, distinct);
+});
+
 test('querySearchAnalytics rejects inconsistent date and hour dimensions', async () => {
   const query: SearchAnalyticsQuery = {
     ...QUERY, dimensions: ['date', 'hour'], dataState: 'hourly_all',

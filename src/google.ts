@@ -866,8 +866,13 @@ export function compareExactSearchAnalyticsKeys(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Country and device identifiers are case-insensitive; preserve all other provider keys exactly. */
+/** Normalize segment identifiers and hourly instants for identity only; preserve returned keys. */
 export function searchAnalyticsDimensionIdentity(dimension: SearchDimension, key: string): string {
+  if (dimension === 'hour' && validIncompleteHour(key)) {
+    // Offset spellings of the same instant identify the same hourly bucket;
+    // the two occurrences of a repeated DST hour remain distinct instants.
+    return String(Date.parse(key));
+  }
   return dimension === 'country' || dimension === 'device' ? key.toUpperCase() : key;
 }
 
