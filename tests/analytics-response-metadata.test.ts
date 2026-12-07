@@ -202,6 +202,42 @@ test('querySearchAnalytics checks visible exclusions but does not guess hidden o
     querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, differentlyCased);
 });
 
+test('querySearchAnalytics enforces visible case-insensitive literal substring filters', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query', 'page'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [
+      { dimension: 'page', operator: 'contains', expression: '/Guide+' },
+      { dimension: 'query', operator: 'notContains', expression: 'FREE' },
+    ] }],
+  };
+  const valid = { ...rows[0], keys: ['Technical SEO', 'https://example.com/guide+'] };
+  assert.deepEqual((await withMockFetch({ rows: [valid] }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, [valid]);
+  for (const keys of [
+    ['Technical SEO', 'https://example.com/guide'],
+    ['Free Technical SEO', 'https://example.com/Guide+'],
+  ]) {
+    await assert.rejects(withMockFetch({ rows: [valid, { ...valid, keys }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /contradicts a substring (page|query) filter/i);
+  }
+});
+
+test('querySearchAnalytics does not guess Unicode case folding or hidden substring dimensions', async () => {
+  const query: SearchAnalyticsQuery = {
+    ...QUERY, dimensions: ['query'],
+    dimensionFilterGroups: [{ groupType: 'and', filters: [
+      { dimension: 'query', operator: 'contains', expression: 'I' },
+      { dimension: 'page', operator: 'contains', expression: '/guide' },
+    ] }],
+  };
+  const unicodeRows = [{ ...rows[0], keys: ['\u0131'] }];
+  assert.deepEqual((await withMockFetch({ rows: unicodeRows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, unicodeRows);
+  const asciiRows = [{ ...rows[0], keys: ['i'] }];
+  assert.deepEqual((await withMockFetch({ rows: asciiRows }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, asciiRows);
+});
+
 test('querySearchAnalytics enforces visible country and device exact filters without changing key casing', async () => {
   const query: SearchAnalyticsQuery = {
     ...QUERY, dimensions: ['device', 'country'],

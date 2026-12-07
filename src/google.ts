@@ -1304,17 +1304,31 @@ export async function querySearchAnalytics(
     throw new Error('Search Analytics response contains an invalid hour dimension value outside the requested calendar scope.');
   }
   // Exact page/query and branded classification filters are case-sensitive,
-  // country/device are not.
+  // country/device are not. Google substring filters are case-insensitive.
   // Check only dimensions actually returned; hidden dimensions and RE2
   // filters cannot be verified here. Reject inconsistent responses as a whole.
   for (const group of body.dimensionFilterGroups ?? []) {
     for (const filter of group.filters) {
+      const index = body.dimensions.indexOf(filter.dimension);
+      if (index === -1) continue;
+      if (filter.operator === 'contains' || filter.operator === 'notContains') {
+        // Google's Unicode case-folding semantics are unspecified. Only verify
+        // unambiguous ASCII comparisons instead of rejecting valid Unicode rows.
+        if (/[^\x00-\x7f]/.test(filter.expression)) continue;
+        const expression = filter.expression.toLowerCase();
+        if (rows.some((row) => {
+          const key = row.keys![index];
+          return !/[^\x00-\x7f]/.test(key) &&
+            key.toLowerCase().includes(expression) !== (filter.operator === 'contains');
+        })) {
+          throw new Error(`Search Analytics response contradicts a substring ${filter.dimension} filter; no reliable results are available.`);
+        }
+        continue;
+      }
       const caseInsensitive = filter.dimension === 'country' || filter.dimension === 'device';
       if ((!caseInsensitive && filter.dimension !== 'page' && filter.dimension !== 'query' &&
            filter.dimension !== 'brandedClassification') ||
           (filter.operator !== 'equals' && filter.operator !== 'notEquals')) continue;
-      const index = body.dimensions.indexOf(filter.dimension);
-      if (index === -1) continue;
       const expression = caseInsensitive ? filter.expression.toUpperCase() : filter.expression;
       if (rows.some((row) => {
         const key = row.keys![index];
