@@ -449,13 +449,20 @@ function computeDateRanges(endDate: string): DateRanges {
   };
 }
 
+function observedPosition(row: SearchAnalyticsRow): number | undefined {
+  // Average position is impression-weighted and starts at one. Provider
+  // placeholders are not measurements, even when the response has other metrics.
+  return row.impressions > 0 && row.position !== undefined &&
+    Number.isFinite(row.position) && row.position >= 1 ? row.position : undefined;
+}
+
 function totalsFromRow(row: SearchAnalyticsRow | undefined): SiteTotals {
   if (!row) return { clicks: 0, impressions: 0, ctr: 0, position: null };
   return {
     clicks: row.clicks ?? 0,
     impressions: row.impressions ?? 0,
     ctr: row.ctr ?? 0,
-    position: row.position ?? null,
+    position: observedPosition(row) ?? null,
   };
 }
 
@@ -465,7 +472,7 @@ function rowsToQueries(rows: SearchAnalyticsRow[]): QueryRow[] {
     clicks: r.clicks,
     impressions: r.impressions,
     ctr: r.ctr,
-    position: r.position,
+    position: observedPosition(r),
   }));
 }
 

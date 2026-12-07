@@ -1222,6 +1222,58 @@ test('weekly digest does not claim an average-position change when either aggreg
   }
 });
 
+test('weekly digest withholds aggregate position comparisons without an impression base', async () => {
+  for (const emptyPeriod of ['current', 'previous'] as const) {
+    const empty = { clicks: 0, impressions: 0, ctr: 0, position: 25 };
+    const measured = { clicks: 5, impressions: 100, ctr: 0.05, position: 8 };
+    const restoreFetch = installDigestAnalyticsMock([], {
+      currentTotals: emptyPeriod === 'current' ? empty : measured,
+      previousTotals: emptyPeriod === 'previous' ? empty : measured,
+      currentPageRows: [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      );
+      assert.match(digest, /Average Search Console position:.*\(no comparison available\)/);
+      assert.doesNotMatch(digest, /Average Search Console position:.*25\.0/);
+      assert.doesNotMatch(digest, /average Search Console position (?:improved|worsened) by/i);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
+test('weekly digest preserves query movers without displaying unmeasurable positions', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['zero impression mover'], clicks: 0, impressions: 0, ctr: 0, position: 25 },
+    { keys: ['zero position mover'], clicks: 9, impressions: 130, ctr: 9 / 130, position: 0 },
+    { keys: ['measured mover'], clicks: 9, impressions: 130, ctr: 9 / 130, position: 8.5 },
+  ], {
+    currentTotals: { clicks: 18, impressions: 260, ctr: 18 / 260, position: 8.5 },
+    previousTotals: { clicks: 17, impressions: 260, ctr: 17 / 260, position: 8.5 },
+    previousQueryRows: [
+      { keys: ['zero impression mover'], clicks: 15, impressions: 200, ctr: 15 / 200, position: 8 },
+      { keys: ['zero position mover'], clicks: 1, impressions: 30, ctr: 1 / 30, position: 9 },
+      { keys: ['measured mover'], clicks: 1, impressions: 30, ctr: 1 / 30, position: 9 },
+    ],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const lines = digest.split('\n');
+    for (const query of ['zero impression mover', 'zero position mover']) {
+      const mover = lines.find((line) => line.includes(query) && line.includes('clicks this week')) ?? '';
+      assert.match(mover, /clicks this week \(was \d+ last week\)/);
+      assert.doesNotMatch(mover, /Average position/);
+    }
+    assert.match(digest, /measured mover.*9 clicks this week.*Average position 8\.5/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest treats a query click drop as an observation, not a proven cause', async () => {
   const fixture = createLifecycle();
   const restoreFetch = installDigestAnalyticsMock(
