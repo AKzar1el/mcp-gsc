@@ -9457,6 +9457,52 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('matches country and device case aliases across periods without false one-sided rows', async () => {
+    await saveUser(workerEnv, 'segment-identity-user', 'segment-identity@example.test', 'segment-identity-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'segment-identity-user', email: 'segment-identity@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const tools = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'segment-access', expires_in: 3600 });
+        if (url === 'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query') {
+          requests++;
+          const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+          const current = body.startDate === '2026-09-01';
+          const key = body.dimensions[0] === 'country' ? 'usa' : 'mobile';
+          const only = body.dimensions[0] === 'country' ? (current ? 'deu' : 'aut') : (current ? 'DESKTOP' : 'TABLET');
+          return response({ rows: [current ? key : key.toUpperCase(), only].map(key => ({
+            keys: [key], clicks: current ? 20 : 10, impressions: 100, ctr: current ? 0.2 : 0.1, position: 9,
+          })) });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      for (const dimension of ['country', 'device']) {
+        const result = await tools['analytics.compare'].handler({
+          site_url: 'sc-domain:example.com', start_date_a: '2026-09-01', end_date_a: '2026-09-07',
+          start_date_b: '2026-08-25', end_date_b: '2026-08-31', dimension, search_type: 'web', data_state: 'final',
+        }) as { structuredContent: { comparisons: Array<{ key: string; diff: { clicks: number } }>; observed_dimension_overlap: Record<string, unknown> } };
+        expect(result.structuredContent.comparisons).toMatchObject([{ key: dimension === 'country' ? 'usa' : 'mobile', diff: { clicks: 10 } }]);
+        expect(result.structuredContent.observed_dimension_overlap).toMatchObject({
+          period_a_count: 2, period_b_count: 2, comparable_count: 1, period_a_only_count: 1, period_b_only_count: 1,
+          period_a_only_samples: [{ key: dimension === 'country' ? 'deu' : 'DESKTOP' }],
+          period_b_only_samples: [{ key: dimension === 'country' ? 'aut' : 'TABLET' }],
+        });
+      }
+      expect(requests).toBe(4);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('ranks impression-only visibility movers using raw or daily impressions without extra requests', async () => {
     await saveUser(workerEnv, 'impression-sort-user', 'impression-sort@example.test', 'impression-sort-refresh');
     const server = await createGscMcpServer(

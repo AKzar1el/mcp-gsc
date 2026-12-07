@@ -109,6 +109,21 @@ test('querySearchAnalytics preserves distinct ordered compound tuples', async ()
   assert.deepEqual(result.rows, distinct);
 });
 
+test('querySearchAnalytics rejects case aliases of a country or device in the same tuple', async () => {
+  const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['query', 'country', 'device'] };
+  const first = { ...rows[0], keys: ['Exact Query', 'usa', 'MOBILE'] };
+  for (const keys of [['Exact Query', 'USA', 'MOBILE'], ['Exact Query', 'usa', 'mobile']]) {
+    await assert.rejects(withMockFetch({ rows: [first, { ...first, keys }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query),
+    ), /duplicate dimension tuple/i);
+  }
+  const distinct = [first, { ...first, keys: ['exact query', 'USA', 'mobile'] }];
+  const result = await withMockFetch({ rows: distinct }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query),
+  );
+  assert.deepEqual(result.rows, distinct);
+});
+
 test('querySearchAnalytics rejects malformed and out-of-range date dimension keys', async () => {
   const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['query', 'date'] };
   for (const date of ['2026-08-00', '2026-02-30', '2026-8-02', '2026-07-31', '2026-08-11', '']) {

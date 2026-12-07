@@ -865,6 +865,15 @@ export function compareExactSearchAnalyticsKeys(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** Country and device identifiers are case-insensitive; preserve all other provider keys exactly. */
+export function searchAnalyticsDimensionIdentity(dimension: SearchDimension, key: string): string {
+  return dimension === 'country' || dimension === 'device' ? key.toUpperCase() : key;
+}
+
+function searchAnalyticsTupleIdentity(dimensions: SearchDimension[], keys: string[]): string {
+  return JSON.stringify(keys.map((key, index) => searchAnalyticsDimensionIdentity(dimensions[index], key)));
+}
+
 export function hasRecordedPosition(
   row: SearchAnalyticsRow,
 ): row is PositionedSearchAnalyticsRow {
@@ -1356,7 +1365,7 @@ export async function querySearchAnalytics(
   if (body.dimensions.length > 0) {
     const seen = new Set<string>();
     for (const row of rows) {
-      const tuple = JSON.stringify(row.keys);
+      const tuple = searchAnalyticsTupleIdentity(body.dimensions, row.keys!);
       if (seen.has(tuple)) {
         throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
       }
@@ -1461,7 +1470,7 @@ export async function querySearchAnalyticsPaginated(
     // baseline. Preserve tuple boundaries and do not guess which row is correct.
     if (body.dimensions.length > 0) {
       for (const row of acceptedRows) {
-        const tuple = JSON.stringify(row.keys);
+        const tuple = searchAnalyticsTupleIdentity(body.dimensions, row.keys!);
         if (seenDimensionTuples.has(tuple)) {
           throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
         }
@@ -2817,11 +2826,12 @@ function calculatePercentageChange(current: number, baseline: number): number | 
 export function processPerformanceComparison(
   rowsA: SearchAnalyticsRow[],
   rowsB: SearchAnalyticsRow[],
+  dimension: SearchDimension = 'query',
 ): PerformanceComparisonRow[] {
   const mapB = new Map<string, { clicks: number; impressions: number; ctr: number; position: number | null }>();
   for (const row of rowsB) {
     if ((row.keys?.length ?? 0) < 1) continue;
-    mapB.set(row.keys![0], {
+    mapB.set(searchAnalyticsDimensionIdentity(dimension, row.keys![0]), {
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
@@ -2839,7 +2849,7 @@ export function processPerformanceComparison(
     const ctrA = row.ctr;
     const posA = row.position ?? null;
 
-    const b = mapB.get(key);
+    const b = mapB.get(searchAnalyticsDimensionIdentity(dimension, key));
     if (!b) continue;
     const clicksB = b.clicks;
     const impsB = b.impressions;

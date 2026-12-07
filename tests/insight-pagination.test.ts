@@ -113,6 +113,23 @@ test('paginator rejects a repeated dimension tuple across pages, regardless of m
   }
 });
 
+test('paginator rejects case aliases of country and device across pages', async () => {
+  const query: PaginatedSearchAnalyticsQuery = { ...baseQuery, dimensions: ['query', 'country', 'device'] };
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE).map((row, i) => ({
+    ...row, keys: [`query-${i}`, 'usa', 'MOBILE'],
+  }));
+  await withMockAnalyticsPages(new Map([
+    [0, firstPage],
+    [SEARCH_ANALYTICS_PAGE_SIZE, [{ ...firstPage[0], keys: ['query-0', 'USA', 'mobile'] }]],
+  ]), async (startRows) => {
+    await assert.rejects(
+      querySearchAnalyticsPaginated('token', 'sc-domain:example.com', query),
+      /duplicate dimension tuple/i,
+    );
+    assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+  });
+});
+
 test('paginator rejects duplicate tuples within a page but preserves distinct compound keys', async () => {
   const row = makeRows(1)[0];
   const distinct = [

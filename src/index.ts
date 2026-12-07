@@ -22,6 +22,7 @@ import {
   querySearchAnalyticsPaginated,
   assertComparableSearchAnalyticsAggregation,
   compareExactSearchAnalyticsKeys,
+  searchAnalyticsDimensionIdentity,
   addSite,
   deleteSite,
   submitSitemap,
@@ -4528,7 +4529,7 @@ class GscMcpRuntime {
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
         assertComparableSearchAnalyticsAggregation(sourceA, sourceB);
-        const allComparisons = processPerformanceComparison(sourceA.rows, sourceB.rows);
+        const allComparisons = processPerformanceComparison(sourceA.rows, sourceB.rows, dimension);
         const dailyBasis = sort_by === 'absolute_daily_click_change'
           || sort_by === 'absolute_daily_impression_change';
         const comparison = click_change_direction === 'all' && impression_change_direction === 'all'
@@ -4605,9 +4606,10 @@ class GscMcpRuntime {
             || Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions)
             || compareExactSearchAnalyticsKeys(a.key, b.key));
         }
+        const keyIdentity = (key: string) => searchAnalyticsDimensionIdentity(dimension, key);
         const observedKeys = (rows: typeof sourceA.rows) => new Set(
           rows.filter((row) => (row.keys?.length ?? 0) > 0)
-            .map((row) => row.keys![0]),
+            .map((row) => keyIdentity(row.keys![0])),
         );
         const keysA = observedKeys(sourceA.rows);
         const keysB = observedKeys(sourceB.rows);
@@ -4616,11 +4618,11 @@ class GscMcpRuntime {
           const seen = new Set<string>();
           return rows
             .filter((row) => row.keys !== undefined && row.keys.length > 0
-              && !otherKeys.has(row.keys[0]))
+              && !otherKeys.has(keyIdentity(row.keys[0])))
             .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks
               || compareExactSearchAnalyticsKeys(a.keys![0], b.keys![0]))
             .filter((row) => {
-              const key = row.keys![0];
+              const key = keyIdentity(row.keys![0]);
               if (seen.has(key)) return false;
               seen.add(key);
               return true;
