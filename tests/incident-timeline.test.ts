@@ -306,3 +306,25 @@ test('aggregate alignment accepts empty keys but requires matching concrete aggr
   assert.equal(analyze(args, rows, { dailyAggregation: 'byPage', aggregate }).property_aggregate?.daily_alignment, 'aggregation_unverified');
   assert.equal(analyze(args, rows, { aggregate }).property_aggregate?.daily_alignment, 'aggregation_unverified');
 });
+
+test('aggregate alignment does not claim matching finalized totals when its own finality is unverified', () => {
+  const args = input({ start_date: '2026-09-01', end_date: '2026-09-04', include_property_aggregate: true });
+  const rows = planIncidentTimeline(args).dates.map((day) => row(day, 1, 10, 2));
+  const aggregate = { rows: [{ clicks: 4, impressions: 40, ctr: 0.1 }], responseAggregationType: 'byProperty' };
+  const dailyAggregation = 'byProperty';
+  const incomplete = { first_incomplete_date: '2026-09-04', first_incomplete_hour: '2026-09-04T13:00:00-07:00' };
+  const result = analyze(args, rows, { dailyAggregation, aggregate: { ...aggregate, metadata: incomplete } });
+  assert.equal(result.observation.all_days_reported_and_final, true);
+  assert.deepEqual(result.source.aggregate_metadata, incomplete);
+  assert.equal(result.property_aggregate?.clicks, 4);
+  assert.equal(result.property_aggregate?.daily_alignment, 'aggregate_finality_unverified');
+
+  // Even if the daily source's boundary is outside the window, that does not
+  // establish the independent all-data aggregate's finality.
+  const allArgs = { ...args, data_state: 'all' as const };
+  const metadata = { first_incomplete_date: '2026-09-05' };
+  const unknown = analyze(allArgs, rows, { dailyAggregation, metadata, aggregate });
+  assert.equal(unknown.observation.all_days_reported_and_final, true);
+  assert.equal(unknown.property_aggregate?.daily_alignment, 'aggregate_finality_unverified');
+  assert.equal(analyze(allArgs, rows, { dailyAggregation, metadata, aggregate: { ...aggregate, metadata } }).property_aggregate?.daily_alignment, 'matching_observed_totals');
+});

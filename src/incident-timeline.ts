@@ -213,6 +213,10 @@ export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
       first_incomplete_date: z.string().nullable(),
       first_incomplete_hour: z.string().nullable(),
     }).nullable(),
+    aggregate_metadata: z.object({
+      first_incomplete_date: z.string().nullable(),
+      first_incomplete_hour: z.string().nullable(),
+    }).nullable(),
     provider_exhaustiveness_guaranteed: z.literal(false),
   }),
   observation: z.object({
@@ -264,7 +268,7 @@ export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
     impressions: nullableMetric,
     pooled_ctr: nullableMetric,
     impression_weighted_position: nullableMetric,
-    daily_alignment: z.enum(['matching_observed_totals', 'different_observed_totals', 'different_scope', 'aggregation_unverified', 'insufficient_daily_evidence', 'aggregate_omitted']),
+    daily_alignment: z.enum(['matching_observed_totals', 'different_observed_totals', 'different_scope', 'aggregation_unverified', 'insufficient_daily_evidence', 'aggregate_omitted', 'aggregate_finality_unverified']),
   }).nullable(),
   interpretation_note: z.string(),
 };
@@ -380,6 +384,7 @@ export function buildIncidentTimeline(
   }
   const dayMetadata = sources.daily.metadata;
   const controlMetadata = sources.control?.metadata;
+  const aggregateMetadata = sources.aggregate?.metadata;
   const incompleteCandidates = [
     dayMetadata?.first_incomplete_date,
     dayMetadata?.first_incomplete_hour?.slice(0, 10),
@@ -416,10 +421,20 @@ export function buildIncidentTimeline(
   const dailyMode = sources.daily.responseAggregationType;
   const sameConcreteAggregation = (dailyMode === 'byPage' || dailyMode === 'byProperty' || dailyMode === 'byNewsShowcasePanel')
     && dailyMode === sources.aggregate?.responseAggregationType;
+  // The keyless aggregate is a separate provider read. Daily finality cannot
+  // establish its own finality, and an absent boundary in all-data mode is
+  // conservatively treated as unknown, just as for daily observations.
+  const aggregateBoundaries = [aggregateMetadata?.first_incomplete_date,
+    aggregateMetadata?.first_incomplete_hour?.slice(0, 10)]
+    .filter((value): value is string => value !== undefined);
+  const aggregateFinal = aggregateBoundaries.length === 0
+    ? input.data_state === 'final'
+    : aggregateBoundaries.every((date) => date > input.end_date);
   const alignment = !aggregateRows || aggregateRows.length === 0 ? 'aggregate_omitted' as const
     : plan.filtered ? 'different_scope' as const
     : !completeDaily ? 'insufficient_daily_evidence' as const
     : !sameConcreteAggregation ? 'aggregation_unverified' as const
+    : !aggregateFinal ? 'aggregate_finality_unverified' as const
     : aggregateRow!.clicks === daily.reduce((sum, day) => sum + day.clicks!, 0)
       && aggregateRow!.impressions === daily.reduce((sum, day) => sum + day.impressions!, 0)
       ? 'matching_observed_totals' as const : 'different_observed_totals' as const;
@@ -461,6 +476,10 @@ export function buildIncidentTimeline(
       control_metadata: sources.control ? {
         first_incomplete_date: controlMetadata?.first_incomplete_date ?? null,
         first_incomplete_hour: controlMetadata?.first_incomplete_hour ?? null,
+      } : null,
+      aggregate_metadata: sources.aggregate ? {
+        first_incomplete_date: aggregateMetadata?.first_incomplete_date ?? null,
+        first_incomplete_hour: aggregateMetadata?.first_incomplete_hour ?? null,
       } : null,
       provider_exhaustiveness_guaranteed: false,
     },
