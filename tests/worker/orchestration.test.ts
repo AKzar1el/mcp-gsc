@@ -824,11 +824,39 @@ describe('Worker orchestration', () => {
         expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
         expect(guidance).toContain('identically to BOTH');
         expect(guidance).toContain('average position is unavailable');
+        expect(guidance).toContain('Compare CTR only with positive impressions in both periods');
+        expect(guidance).toContain('response_aggregation_type is the same concrete mode in both responses (not missing or auto)');
         const followUp = guidance.split('\n5. ')[1].split('\n6. ')[0];
         expect(followUp).toContain('Do not request query grouping or query filters');
         expect(followUp).not.toContain('call one additional analytics.query');
         await expect(prompt.handler({ ...parsed.data, query: 'SEO' })).rejects.toThrow('Query filtering is not available');
         await expect(prompt.handler({ ...parsed.data, query_contains: 'seo' })).rejects.toThrow('Query topic filtering is not available');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('requires comparable aggregation and observed metric evidence for Search News-tab cohorts', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const name of ['gsc-query-cohort-review', 'gsc-page-cohort-review']) {
+        const guidance = (await prompts[name].handler({
+          site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'news',
+        })).messages[0].content.text;
+        expect(guidance).toContain('response_aggregation_type is the same concrete mode in both responses (not missing or auto)');
+        expect(guidance).toContain('show observations separately and withhold changes');
+        expect(guidance).toContain('Compare CTR only with positive impressions in both periods, in percentage points');
+        expect(guidance).toContain('compare average position only with positive impressions and a recorded position of at least one in both periods');
+        expect(guidance).toContain('Search News-tab position, when available, is an aggregate, not a live rank');
+        expect(guidance).not.toContain('average position is unavailable');
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
