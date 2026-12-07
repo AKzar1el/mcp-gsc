@@ -509,6 +509,29 @@ test('weekly digest reports only the distinct queries actually seen in both boun
   }
 });
 
+test('weekly digest distinguishes diagnostic-only overlap from comparable search opportunities', async () => {
+  const row = (query: string) => ({
+    keys: [query], clicks: 1, impressions: 25, ctr: 0.04, position: 8,
+  });
+  const restoreFetch = installDigestAnalyticsMock([row('site:example.com'), row('current-only')], {
+    previousQueryRows: [row('site:example.com'), row('previous-only')],
+    currentTotals: { clicks: 11, impressions: 110, ctr: 0.1, position: 8 },
+    previousTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 8 },
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Returned query-row overlap:.*2 distinct current-week queries, 2 previous-week queries, 1 observed in both/);
+    assert.match(digest, /0 shared non-operator queries/);
+    assert.match(digest, /Query trends not comparable/);
+    assert.match(digest, /Aggregate changes are below the report thresholds/);
+    assert.doesNotMatch(digest, /Aggregate site totals are stable/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest excludes blank query identities and page labels from finalized evidence', async () => {
   const row = (key: string, impressions: number) => ({
     keys: [key], clicks: 0, impressions, ctr: 0, position: 8,

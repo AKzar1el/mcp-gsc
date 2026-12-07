@@ -60,6 +60,7 @@ interface ObservedQueryOverlap {
   current: number;
   previous: number;
   common: number;
+  commonNonOperator: number;
 }
 
 type ActionKey =
@@ -391,10 +392,12 @@ export async function generateWeeklyDigest(
 
   const currentQueryKeys = new Set(identifiedQueries.map((row) => row.query));
   const previousQueryKeys = new Set(prevQueries.map((row) => row.query).filter((query) => query.trim() !== ''));
+  const commonQueryKeys = [...currentQueryKeys].filter((query) => previousQueryKeys.has(query));
   const observedQueryOverlap: ObservedQueryOverlap = {
     current: currentQueryKeys.size,
     previous: previousQueryKeys.size,
-    common: [...currentQueryKeys].filter((query) => previousQueryKeys.has(query)).length,
+    common: commonQueryKeys.length,
+    commonNonOperator: commonQueryKeys.filter((query) => !isOperatorQuery(query)).length,
   };
   const currentOnlyQueries = currentQueries
     .filter((row) => row.query.trim() !== '' && !isOperatorQuery(row.query)
@@ -765,7 +768,7 @@ function renderMarkdown(data: {
     '> Query movers compare only identified, non-operator query rows returned in both weekly Search Console result sets. Diagnostic search operators are excluded from movers, not aggregate metrics or returned-row overlap. A query missing from one bounded response is not treated as zero because Search Analytics returns top rows and does not guarantee every data row.',
   );
   lines.push(
-    `> **Returned query-row overlap:** ${observedQueryOverlap.current} distinct current-week queries, ${observedQueryOverlap.previous} previous-week queries, ${observedQueryOverlap.common} observed in both. Blank query keys are excluded. Each period contains at most 25 returned query rows; these counts are not exhaustive.`,
+    `> **Returned query-row overlap:** ${observedQueryOverlap.current} distinct current-week queries, ${observedQueryOverlap.previous} previous-week queries, ${observedQueryOverlap.common} observed in both (${observedQueryOverlap.commonNonOperator} shared non-operator queries). Blank query keys are excluded. Each period contains at most 25 returned query rows; these counts are not exhaustive.`,
   );
   lines.push('');
 
@@ -835,9 +838,9 @@ function renderMarkdown(data: {
         `Your overall numbers moved this week, but the available query rows do not establish which queries drove the change. ${describeSiteLevelMove(siteImpressionsChangePct, siteClicksChangePct, sitePositionDelta)}`,
       );
       lines.push('');
-    } else if (observedQueryOverlap.common === 0) {
+    } else if (observedQueryOverlap.commonNonOperator === 0) {
       lines.push('### Query trends not comparable');
-      lines.push('Aggregate site totals are stable, but the bounded query results have no shared returned queries. Stability of individual query performance cannot be established from these samples.');
+      lines.push('Aggregate changes are below the report thresholds, but the bounded query results have no shared non-operator queries. Stability of individual query performance cannot be established from these samples.');
       lines.push('');
     } else {
       lines.push('### Aggregate changes below review thresholds');
