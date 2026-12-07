@@ -23,7 +23,7 @@ type Metric = {
 type Change = {
   clicks: number;
   impressions: number;
-  ctr: number;
+  ctr: number | null;
   position: number | null;
   clicks_percent: number | null;
   impressions_percent: number | null;
@@ -73,7 +73,8 @@ const MATCHED_SCHEMA = z.object({
   earlier: METRIC_SCHEMA,
   later: METRIC_SCHEMA,
   change: z.object({
-    clicks: z.number(), impressions: z.number(), ctr: z.number(),
+    clicks: z.number(), impressions: z.number(),
+    ctr: z.number().nullable().describe('Difference between later and earlier CTR fractions; null if either period has zero impressions.'),
     position: z.number().nullable(),
     clicks_percent: z.number().nullable(),
     impressions_percent: z.number().nullable(),
@@ -307,7 +308,8 @@ function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays:
       change: {
         clicks: newer.clicks - older.clicks,
         impressions: newer.impressions - older.impressions,
-        ctr: newer.ctr - older.ctr,
+        ctr: newer.impressions > 0 && older.impressions > 0
+          ? newer.ctr - older.ctr : null,
         position: older.position !== null && newer.position !== null
           ? newer.position - older.position : null,
         clicks_percent: percent(newer.clicks, older.clicks),
@@ -439,7 +441,7 @@ export function buildShiftReport(input: {
     },
     analyses,
     output_byte_limit_reached: false,
-    evidence_boundary: 'Measured changes use only exact dimension tuples observed in both bounded Search Analytics periods; omitted or ambiguous keys are never imputed as zero. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
+    evidence_boundary: 'Measured changes use only exact dimension tuples observed in both bounded Search Analytics periods; omitted or ambiguous keys are never imputed as zero. CTR changes require positive impressions in both periods and are null otherwise. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
     hypotheses: [
       'Worsening average position on matched returned keys could contribute to lower visibility; it is not proof of ranking causation or a live rank.',
       'Differences in earlier-only/later-only returned keys indicate changed observed sample composition, not verified appearances, disappearances or deindexing.',

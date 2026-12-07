@@ -9869,12 +9869,14 @@ describe('Worker orchestration', () => {
         dimension: 'query', search_type: 'web', data_state: 'final',
       };
       type ComparisonResult = { structuredContent: {
-        comparisons: Array<{ key: string; diff: { ctr: number } }>;
+        comparisons: Array<{ key: string; diff: { ctr: number | null } }>;
         min_impressions_per_period: number;
         comparison_note: string;
       } };
-      const defaultResult = await tools['analytics.compare'].handler({ ...args, limit: 1 }) as ComparisonResult;
+      const defaultResult = await tools['analytics.compare'].handler({ ...args, limit: 10 }) as ComparisonResult;
       expect(defaultResult.structuredContent.comparisons[0].key).toBe('large click mover');
+      expect(defaultResult.structuredContent.comparisons.find((row) => row.key === 'no baseline')?.diff.ctr).toBeNull();
+      expect(defaultResult.structuredContent.comparisons.find((row) => row.key === 'low sample')?.diff.ctr).toBe(0.04);
       const unfiltered = await tools['analytics.compare'].handler({
         ...args, sort_by: 'absolute_ctr_change', limit: 10,
       }) as ComparisonResult;

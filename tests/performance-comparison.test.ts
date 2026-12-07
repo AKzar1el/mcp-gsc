@@ -95,3 +95,23 @@ test('performance comparisons require impression-backed positions of at least on
     assert.equal(byKey.get('valid')!.diff.position, a === current ? -3 : 3);
   }
 });
+
+test('CTR differences require impressions in both periods, even for matched keys', () => {
+  const rows = [
+    { keys: ['no impressions'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['both empty'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['measured zero'], clicks: 0, impressions: 100, ctr: 0 },
+  ];
+  const baseline = [
+    { keys: ['no impressions'], clicks: 5, impressions: 100, ctr: 0.05 },
+    { keys: ['both empty'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['measured zero'], clicks: 5, impressions: 100, ctr: 0.05 },
+  ];
+  for (const [a, b] of [[rows, baseline], [baseline, rows]]) {
+    const compared = new Map(processPerformanceComparison(a, b).map(row => [row.key, row]));
+    assert.equal(compared.get('no impressions')!.diff.ctr, null);
+    assert.equal(compared.get('both empty')!.diff.ctr, null);
+    assert.equal(compared.get('measured zero')!.diff.ctr, a === rows ? -0.05 : 0.05);
+    assert.equal(compared.get('no impressions')!.diff.clicks, a === rows ? -5 : 5);
+  }
+});

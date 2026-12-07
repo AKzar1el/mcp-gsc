@@ -2846,7 +2846,7 @@ export interface PerformanceComparisonRow {
     clicks_percentage: number | null;
     impressions: number;
     impressions_percentage: number | null;
-    ctr: number;
+    ctr: number | null;
     position: number | null;
   };
 }
@@ -2908,7 +2908,9 @@ export function processPerformanceComparison(
         clicks_percentage: calculatePercentageChange(clicksA, clicksB),
         impressions: impsDiff,
         impressions_percentage: calculatePercentageChange(impsA, impsB),
-        ctr: Math.round((ctrA - ctrB) * 1000) / 1000,
+        ctr: impsA > 0 && impsB > 0
+          ? Math.round((ctrA - ctrB) * 1000) / 1000
+          : null,
         position: posA !== null && posB !== null
           ? Math.round((posA - posB) * 10) / 10
           : null,

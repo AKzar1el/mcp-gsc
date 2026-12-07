@@ -159,6 +159,19 @@ test('zero-valued observations remain real; missing and unsupported positions st
   assert.equal(analysis.matched_sample_totals.click_change, 0);
 });
 
+test('shift declines distinguish unavailable CTR movement from measured zero CTR', () => {
+  const query: ShiftAnalysisInput = {
+    dimension: 'query',
+    earlier: source([row(['no impressions'], 5, 100, 4), row(['measured zero'], 5, 100, 4)]),
+    later: source([row(['no impressions'], 0, 0), row(['measured zero'], 0, 100, 4)]),
+  };
+  const analysis = report([query, emptyPageSource], { minImpressions: 0 }).analyses[0];
+  const declines = new Map(analysis.ranked_declines.clicks.map(entry => [entry.keys[0], entry]));
+  assert.equal(declines.get('no impressions')!.change.ctr, null);
+  assert.equal(declines.get('no impressions')!.change.clicks, -5);
+  assert.equal(declines.get('measured zero')!.change.ctr, -0.05);
+});
+
 test('sub-one positions and zero-impression positions never imply ranking changes', () => {
   const query: ShiftAnalysisInput = {
     dimension: 'query',

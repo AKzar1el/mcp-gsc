@@ -940,7 +940,7 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
           .number()
           .nullable()
           .describe('Percentage change from period_b impressions. Null when period_b is zero and period_a differs; zero when both are zero.'),
-        ctr: z.number(),
+        ctr: z.number().nullable().describe('Difference between period CTR fractions; null if either period has zero impressions.'),
         position: z.number().nullable(),
       }),
     }),
