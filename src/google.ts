@@ -1329,6 +1329,13 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid device dimension value.');
   }
+  const brandedIndex = body.dimensions.indexOf('brandedClassification');
+  if (brandedIndex !== -1 && rows.some((row) => {
+    const classification = row.keys![brandedIndex];
+    return classification !== 'BRANDED' && classification !== 'NON_BRANDED';
+  })) {
+    throw new Error('Search Analytics response contains an invalid brandedClassification dimension value.');
+  }
   // Exact page/query and branded classification filters are case-sensitive,
   // country/device are not. Google substring filters are case-insensitive.
   // Check only dimensions actually returned; hidden dimensions and RE2

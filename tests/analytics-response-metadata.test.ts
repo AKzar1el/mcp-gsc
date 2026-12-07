@@ -289,6 +289,21 @@ test('querySearchAnalytics enforces visible country and device exact filters wit
   }
 });
 
+test('querySearchAnalytics rejects unknown branded classification keys without guessing missing demand', async () => {
+  const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['date', 'brandedClassification'] };
+  const valid = ['BRANDED', 'NON_BRANDED'].map((key) => ({
+    ...rows[0], keys: ['2026-08-03', key],
+  }));
+  for (const key of ['', 'UNKNOWN', 'branded', 'NON_BRANDED ', 'brand']) {
+    await assert.rejects(withMockFetch({ rows: [...valid, { ...rows[0], keys: ['2026-08-03', key] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /invalid brandedClassification dimension/i);
+  }
+  assert.deepEqual((await withMockFetch({ rows: valid }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, valid);
+  assert.deepEqual((await withMockFetch({}, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, []);
+});
+
 test('querySearchAnalytics rejects visible rows contradicting the branded classification filter', async () => {
   for (const [expected, other] of [['BRANDED', 'NON_BRANDED'], ['NON_BRANDED', 'BRANDED']] as const) {
     const query: SearchAnalyticsQuery = {
