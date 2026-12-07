@@ -159,6 +159,34 @@ test('zero-valued observations remain real; missing and unsupported positions st
   assert.equal(analysis.matched_sample_totals.click_change, 0);
 });
 
+test('sub-one positions and zero-impression positions never imply ranking changes', () => {
+  const query: ShiftAnalysisInput = {
+    dimension: 'query',
+    earlier: source([
+      row(['invalid earlier'], 4, 50, 0.5),
+      row(['invalid later'], 4, 50, 3),
+      row(['zero impressions'], 4, 50, 3),
+      row(['valid'], 4, 50, 1),
+    ]),
+    later: source([
+      row(['invalid earlier'], 1, 25, 4),
+      row(['invalid later'], 1, 25, 0.5),
+      row(['zero impressions'], 0, 0, 8),
+      row(['valid'], 1, 25, 2.5),
+    ]),
+  };
+  const analysis = report([query, emptyPageSource], { minImpressions: 0 }).analyses[0];
+  const byKey = new Map(analysis.ranked_declines.clicks.map((entry) => [entry.keys[0], entry]));
+  assert.equal(byKey.get('invalid earlier')?.earlier.position, null);
+  assert.equal(byKey.get('invalid later')?.later.position, null);
+  assert.equal(byKey.get('zero impressions')?.later.position, null);
+  assert.equal(byKey.get('invalid earlier')?.change.position, null);
+  assert.equal(byKey.get('invalid later')?.change.position, null);
+  assert.equal(analysis.signals.position_worsening_common_keys, 1);
+  assert.deepEqual(analysis.ranked_declines.average_position.map((entry) => entry.keys), [['valid']]);
+  assert.equal(analysis.ranked_declines.average_position[0].change.position, 1.5);
+});
+
 test('comparable zero baselines have correct relative metrics and no artificial position', () => {
   const query: ShiftAnalysisInput = {
     dimension: 'query',

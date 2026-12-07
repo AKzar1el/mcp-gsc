@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isValidCalendarDate } from './date-validation';
 import {
   assertComparableSearchAnalyticsAggregation,
+  comparableAveragePosition,
   querySearchAnalytics,
   type SearchAnalyticsQuery,
   type SearchAnalyticsRow,
@@ -235,9 +236,7 @@ function metrics(row: SearchAnalyticsRow): Metric {
     clicks: row.clicks,
     impressions: row.impressions,
     ctr: row.ctr,
-    // Position is not comparable without a positive observed impression base.
-    position: row.impressions > 0 && row.position !== undefined && row.position > 0
-      && Number.isFinite(row.position) ? row.position : null,
+    position: comparableAveragePosition(row),
   };
 }
 function percent(later: number, earlier: number): number | null {
