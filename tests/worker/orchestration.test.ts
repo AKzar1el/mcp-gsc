@@ -10049,7 +10049,7 @@ describe('Worker orchestration', () => {
           requests.push(body);
           if ((body.startRow as number | undefined ?? 0) > 0) return response({ rows: [] });
           return response({ rows: [{
-            keys: ['https://example.com/story'],
+            keys: body.type === 'googleNews' ? ['usa'] : ['https://example.com/story'],
             clicks: body.startDate === '2026-09-01' ? 30 : 10,
             impressions: body.startDate === '2026-09-01' ? 400 : 200,
             ctr: body.startDate === '2026-09-01' ? 0.075 : 0.05,
@@ -10086,6 +10086,8 @@ describe('Worker orchestration', () => {
       expect(requests.map((request) => request.type)).toEqual([
         'discover', 'discover', 'googleNews', 'googleNews',
       ]);
+      expect(requests.slice(2).map((request) => request.dimensions)).toEqual([['country'], ['country']]);
+      expect(newsResult.structuredContent.comparisons).toHaveLength(1);
       expect(newsResult.structuredContent.comparisons[0].diff.position).toBeNull();
       await expect(tools['analytics.compare'].handler({ ...args, dimension: 'query' }))
         .rejects.toThrow(/does not support the query dimension/i);

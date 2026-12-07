@@ -1312,6 +1312,22 @@ export async function querySearchAnalytics(
   })) {
     throw new Error('Search Analytics response contains an invalid hour dimension value outside the requested calendar scope.');
   }
+  const countryIndex = body.dimensions.indexOf('country');
+  if (countryIndex !== -1 && rows.some((row) => {
+    const country = row.keys![countryIndex];
+    // Validate the code shape, not ISO membership: Google also reports special
+    // three-letter codes such as unknown geography (ZZZ).
+    return country.length !== 3 || /[^A-Za-z]/.test(country);
+  })) {
+    throw new Error('Search Analytics response contains an invalid country dimension value.');
+  }
+  const deviceIndex = body.dimensions.indexOf('device');
+  if (deviceIndex !== -1 && rows.some((row) => {
+    const device = row.keys![deviceIndex];
+    return /[^A-Za-z]/.test(device) || !['DESKTOP', 'MOBILE', 'TABLET'].includes(device.toUpperCase());
+  })) {
+    throw new Error('Search Analytics response contains an invalid device dimension value.');
+  }
   // Exact page/query and branded classification filters are case-sensitive,
   // country/device are not. Google substring filters are case-insensitive.
   // Check only dimensions actually returned; hidden dimensions and RE2

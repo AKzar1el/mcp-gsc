@@ -124,6 +124,25 @@ test('querySearchAnalytics rejects case aliases of a country or device in the sa
   assert.deepEqual(result.rows, distinct);
 });
 
+test('querySearchAnalytics rejects malformed country and device keys before accepting segment evidence', async () => {
+  const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['query', 'country', 'device'] };
+  const valid = [
+    { ...rows[0], keys: ['Exact Query', 'usa', 'MOBILE'] },
+    { ...rows[0], keys: ['Exact Query', 'ZZZ', 'desktop'] },
+    { ...rows[0], keys: ['Exact Query', 'xkk', 'Tablet'] },
+  ];
+  for (const country of ['', 'US', 'USA\n', 'U5A', '\u017fVN']) {
+    await assert.rejects(withMockFetch({ rows: [...valid, { ...rows[0], keys: ['other', country, 'mobile'] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /invalid country dimension/i);
+  }
+  for (const device of ['', 'watch', 'mobile ', 'mobile\n', 'mob\u0131le', 'de\u017fktop']) {
+    await assert.rejects(withMockFetch({ rows: [...valid, { ...rows[0], keys: ['other', 'usa', device] }] }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', query)), /invalid device dimension/i);
+  }
+  assert.deepEqual((await withMockFetch({ rows: valid }, () =>
+    querySearchAnalytics('token', 'sc-domain:example.com', query))).rows, valid);
+});
+
 test('querySearchAnalytics rejects malformed and out-of-range date dimension keys', async () => {
   const query: SearchAnalyticsQuery = { ...QUERY, dimensions: ['query', 'date'] };
   for (const date of ['2026-08-00', '2026-02-30', '2026-8-02', '2026-07-31', '2026-08-11', '']) {
