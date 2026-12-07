@@ -259,6 +259,13 @@ export async function generateWeeklyDigest(
     }, beforeRetry),
   ]);
 
+  const currentQueries = rowsToQueries(currentQueriesResponse.rows);
+  const currentPages = rowsToPages(currentPagesResponse.rows);
+  // Blank keys are returned rows, but cannot identify a query or a page.
+  // Keep the original aggregate and raw row availability evidence separate.
+  const identifiedQueries = currentQueries.filter((row) => row.query.trim() !== '');
+  const identifiedPages = currentPages.filter((row) => row.page.trim() !== '');
+
   // Fresh totals cannot support finalized week-on-week claims. Show only directly
   // observed current-week values and clearly mark their provisional nature.
   if (isPreliminary) {
@@ -291,14 +298,14 @@ export async function generateWeeklyDigest(
     }
     // A missing aggregate row is not a zero, but independently returned
     // dimension rows can still provide useful preliminary evidence.
-    const pages = rowsToPages(currentPagesResponse.rows).slice(0, 3);
+    const pages = identifiedPages.slice(0, 3);
     if (pages.length > 0) {
       lines.push('', '## Selected returned page rows (not exhaustive)');
       for (const page of pages) {
         lines.push(`- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`);
       }
     }
-    const queries = rowsToQueries(currentQueriesResponse.rows).slice(0, 3);
+    const queries = identifiedQueries.slice(0, 3);
     if (queries.length > 0) {
       lines.push('', '## Selected returned query rows (not exhaustive)');
       for (const query of queries) {
@@ -350,16 +357,16 @@ export async function generateWeeklyDigest(
       'A week-over-week comparison and SEO action recommendation are withheld rather than treating absent rows as confirmed traffic loss.',
       // The aggregate can be absent even when dimensioned rows are available.
       // Preserve only directly returned current-period observations, not inferred totals.
-      ...(currentPagesResponse.rows.length > 0 ? [
+      ...(identifiedPages.length > 0 ? [
         '',
         '## Selected returned page rows (not exhaustive)',
-        ...rowsToPages(currentPagesResponse.rows).slice(0, 3).map((page) =>
+        ...identifiedPages.slice(0, 3).map((page) =>
           `- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`),
       ] : []),
-      ...(currentQueriesResponse.rows.length > 0 ? [
+      ...(identifiedQueries.length > 0 ? [
         '',
         '## Selected returned query rows (not exhaustive)',
-        ...rowsToQueries(currentQueriesResponse.rows).slice(0, 3).map((query) =>
+        ...identifiedQueries.slice(0, 3).map((query) =>
           `- ${escapeMarkdownInline(query.query)}: ${formatNumber(query.clicks)} clicks, ${formatNumber(query.impressions)} impressions`),
       ] : []),
       ...(previousObservedQueries.length > 0 ? [
@@ -380,12 +387,10 @@ export async function generateWeeklyDigest(
   assertConsistentWeeklyAggregation(currentQueriesResponse, prevQueriesResponse, 'queries');
   const currentTotals = totalsFromRow(currentTotalsResponse.rows[0]);
   const prevTotals = totalsFromRow(prevTotalsResponse.rows[0]);
-  const currentQueries = rowsToQueries(currentQueriesResponse.rows);
   const prevQueries = rowsToQueries(prevQueriesResponse.rows);
-  const currentPages = rowsToPages(currentPagesResponse.rows);
 
-  const currentQueryKeys = new Set(currentQueries.map((row) => row.query).filter(Boolean));
-  const previousQueryKeys = new Set(prevQueries.map((row) => row.query).filter(Boolean));
+  const currentQueryKeys = new Set(identifiedQueries.map((row) => row.query));
+  const previousQueryKeys = new Set(prevQueries.map((row) => row.query).filter((query) => query.trim() !== ''));
   const observedQueryOverlap: ObservedQueryOverlap = {
     current: currentQueryKeys.size,
     previous: previousQueryKeys.size,
@@ -760,7 +765,7 @@ function renderMarkdown(data: {
     '> Query movers compare only identified, non-operator query rows returned in both weekly Search Console result sets. Diagnostic search operators are excluded from movers, not aggregate metrics or returned-row overlap. A query missing from one bounded response is not treated as zero because Search Analytics returns top rows and does not guarantee every data row.',
   );
   lines.push(
-    `> **Returned query-row overlap:** ${observedQueryOverlap.current} distinct current-week queries, ${observedQueryOverlap.previous} previous-week queries, ${observedQueryOverlap.common} observed in both. Each period contains at most 25 returned query rows; these counts are not exhaustive.`,
+    `> **Returned query-row overlap:** ${observedQueryOverlap.current} distinct current-week queries, ${observedQueryOverlap.previous} previous-week queries, ${observedQueryOverlap.common} observed in both. Blank query keys are excluded. Each period contains at most 25 returned query rows; these counts are not exhaustive.`,
   );
   lines.push('');
 
@@ -866,9 +871,12 @@ function renderMarkdown(data: {
 
   lines.push('## Your top pages this week');
   lines.push('');
-  const topPages = currentPages.slice(0, 5);
+  const identifiedPages = currentPages.filter((page) => page.page.trim() !== '');
+  const topPages = identifiedPages.slice(0, 5);
   if (topPages.length === 0) {
-    lines.push('- No page-level rows were returned for this period. This does not prove that no pages received search impressions.');
+    lines.push(currentPages.length > 0
+      ? '- Page-level rows were returned without an identified page. They cannot establish which pages received impressions.'
+      : '- No page-level rows were returned for this period. This does not prove that no pages received search impressions.');
   } else {
     const pagePathCounts = new Map<string, number>();
     for (const page of topPages) {
@@ -891,7 +899,7 @@ function renderMarkdown(data: {
 
   // Reuse the already returned page sample; requesting additional rows would
   // consume extra Google quota and still would not make this sample exhaustive.
-  const noClickPages = currentPages
+  const noClickPages = identifiedPages
     .filter((page) => page.clicks === 0 && page.impressions > 0)
     .sort((a, b) => b.impressions - a.impressions)
     .slice(0, 3);

@@ -509,6 +509,46 @@ test('weekly digest reports only the distinct queries actually seen in both boun
   }
 });
 
+test('weekly digest excludes blank query identities and page labels from finalized evidence', async () => {
+  const row = (key: string, impressions: number) => ({
+    keys: [key], clicks: 0, impressions, ctr: 0, position: 8,
+  });
+  const totals = { clicks: 0, impressions: 200, ctr: 0, position: 8 };
+  const restoreFetch = installDigestAnalyticsMock([row('   ', 150), row('current topic', 50)], {
+    previousQueryRows: [row('   ', 150), row('previous topic', 50)],
+    currentPageRows: [row('   ', 150), row('https://example.com/guide', 50)],
+    currentTotals: totals,
+    previousTotals: totals,
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Returned query-row overlap:.*1 distinct current-week queries, 1 previous-week queries, 0 observed in both/);
+    assert.match(digest, /Query trends not comparable/);
+    const pages = digest.split('## Your top pages this week')[1]?.split('## What to do this week')[0] ?? '';
+    assert.match(pages, /guide/);
+    assert.doesNotMatch(pages, /150 (?:impressions|times shown)/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest distinguishes unidentified page rows from a missing response', async () => {
+  const restoreFetch = installDigestAnalyticsMock([], {
+    currentPageRows: [{ keys: ['   '], clicks: 0, impressions: 40, ctr: 0, position: 8 }],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Page-level rows were returned without an identified page/i);
+    assert.doesNotMatch(digest, /No page-level rows were returned|### Returned pages with impressions but no clicks/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest surfaces only observed current-only query examples without inventing new demand', async () => {
   const row = (query: string, impressions: number) => ({
     keys: [query], clicks: 1, impressions, ctr: 1 / impressions, position: 9,
@@ -947,9 +987,11 @@ test('preliminary weekly digest retains returned page and query evidence when ag
     assert.equal(request.dataState, 'all');
     dimensions.push(request.dimensions?.[0] ?? 'totals');
     const rows = request.dimensions?.[0] === 'page'
-      ? [{ keys: ['https://example.com/de/guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
+      ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 9 },
+          { keys: ['https://example.com/de/guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
       : request.dimensions?.[0] === 'query'
-        ? [{ keys: ['example guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
+        ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 9 },
+            { keys: ['example guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
         : [];
     return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
   };
@@ -964,6 +1006,7 @@ test('preliminary weekly digest retains returned page and query evidence when ag
     assert.match(digest, /https:\/\/example\.com\/de\/guide/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /example guide: 2 clicks, 25 impressions/);
+    assert.doesNotMatch(digest, /777 impressions/);
     assert.doesNotMatch(digest, /## Available current-week metrics|## What changed this week|## What to do this week/);
   } finally {
     globalThis.fetch = originalFetch;
@@ -976,9 +1019,11 @@ test('finalized weekly digest retains observed page and query rows without aggre
     const request = JSON.parse(String(init?.body)) as { dimensions?: string[]; startDate: string };
     const isCurrent = request.startDate === '2026-08-04';
     const rows = isCurrent && request.dimensions?.[0] === 'page'
-      ? [{ keys: ['https://example.com/guide'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
+      ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 8 },
+          { keys: ['https://example.com/guide'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
       : isCurrent && request.dimensions?.[0] === 'query'
-        ? [{ keys: ['guide topic'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
+        ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 8 },
+            { keys: ['guide topic'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
         : [];
     return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
   };
@@ -992,6 +1037,7 @@ test('finalized weekly digest retains observed page and query rows without aggre
     assert.match(digest, /example\.com\/guide/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /guide topic: 3 clicks, 30 impressions/);
+    assert.doesNotMatch(digest, /777 impressions/);
     assert.doesNotMatch(digest, /## What changed this week|## What to do this week|\b0 clicks|\b0 impressions/i);
   } finally {
     globalThis.fetch = originalFetch;
