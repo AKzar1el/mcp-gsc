@@ -2223,6 +2223,16 @@ test('Search Analytics request validation rejects documented invalid cross-field
       }),
     /exact device filters must use DESKTOP, MOBILE, or TABLET/,
   );
+  for (const expression of ['mob\u0131le', 'de\u017fktop']) {
+    for (const operator of ['equals', 'notEquals'] as const) {
+      assert.throws(() => assertSearchAnalyticsQueryCompatible({
+        ...base,
+        dimensionFilterGroups: [{ groupType: 'and', filters: [
+          { dimension: 'device', operator, expression },
+        ] }],
+      }), /exact device filters must use DESKTOP, MOBILE, or TABLET/);
+    }
+  }
   assert.doesNotThrow(() =>
     assertSearchAnalyticsQueryCompatible({
       ...base,

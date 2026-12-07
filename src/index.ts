@@ -242,7 +242,9 @@ const SEARCH_ANALYTICS_FILTER_GROUP_SCHEMA = z.object({
   filters: z.array(SEARCH_ANALYTICS_FILTER_SCHEMA).default([]),
   filterLists: z.array(z.object({
     dimension: z.enum(['country', 'device']),
-    expressions: z.array(z.string().trim().toUpperCase()).min(1).max(50),
+    expressions: z.array(z.string().trim()
+      .regex(/^[A-Za-z]+$/, 'Search Analytics filterLists expressions must contain ASCII letters only.')
+      .toUpperCase()).min(1).max(50),
   })).max(2).optional(),
 });
 

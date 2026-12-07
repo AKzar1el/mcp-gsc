@@ -6150,6 +6150,24 @@ describe('Worker orchestration', () => {
       }, 812);
       expect(invalid).toContain('cannot appear in both filters and filterLists');
       expect(requests).toHaveLength(3);
+      for (const [dimension, expression] of [
+        ['device', 'mob\u0131le'], ['device', 'de\u017fktop'], ['country', '\u017fVN'],
+      ]) {
+        const malformed = [{ filterLists: [{ dimension, expressions: [expression] }] }];
+        const query = await call('analytics.query', {
+          site_url: 'sc-domain:example.com', start_date: '2026-11-01', end_date: '2026-11-07',
+          dimensions: ['page'], row_limit: 10, dimension_filter_groups: malformed,
+        }, 813);
+        expect(query).toContain('ASCII letters');
+        const compare = await call('analytics.compare', {
+          site_url: 'sc-domain:example.com',
+          start_date_a: '2026-11-08', end_date_a: '2026-11-14',
+          start_date_b: '2026-11-01', end_date_b: '2026-11-07',
+          dimension: 'page', dimension_filter_groups: malformed,
+        }, 814);
+        expect(compare).toContain('ASCII letters');
+        expect(requests).toHaveLength(3);
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }

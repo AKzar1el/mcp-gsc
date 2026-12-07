@@ -664,7 +664,8 @@ export function assertSearchAnalyticsFilterCompatible(
 
   if (
     filter.dimension === 'device' &&
-    !['DESKTOP', 'MOBILE', 'TABLET'].includes(filter.expression.toUpperCase())
+    (/[^A-Za-z]/.test(filter.expression) ||
+      !['DESKTOP', 'MOBILE', 'TABLET'].includes(filter.expression.toUpperCase()))
   ) {
     throw new Error(
       'Search Analytics exact device filters must use DESKTOP, MOBILE, or TABLET.',
