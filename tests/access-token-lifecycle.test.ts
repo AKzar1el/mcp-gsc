@@ -1277,6 +1277,34 @@ test('weekly digest does not assign a cause from sitewide average-position movem
   }
 });
 
+test('weekly digest prioritizes material aggregate losses over isolated gains', async () => {
+  for (const withRisingQuery of [false, true]) {
+    const restoreFetch = installDigestAnalyticsMock(withRisingQuery ? [
+      { keys: ['rising query'], clicks: 8, impressions: 80, ctr: 0.1, position: 12 },
+    ] : [], {
+      currentTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 6 },
+      previousTotals: { clicks: 100, impressions: 1000, ctr: 0.1, position: 12 },
+      previousQueryRows: withRisingQuery ? [
+        { keys: ['rising query'], clicks: 1, impressions: 20, ctr: 0.05, position: 14 },
+      ] : [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      );
+      const action = digest.split('## What to do this week')[1] ?? '';
+      assert.match(action, /Investigate the decline in recorded search traffic/);
+      assert.match(action, /1000 to 100 impressions|1,000 to 100 impressions/);
+      assert.match(action, /100 to 10 clicks/);
+      assert.match(action, /does not establish the cause/);
+      assert.doesNotMatch(action, /Your average Search Console position improved|One of your queries is gaining clicks/);
+      if (withRisingQuery) assert.match(digest, /Searches gaining traction/);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
 test('weekly digest does not claim an average-position change when either aggregate omits position', async () => {
   const stableMetrics = { clicks: 10, impressions: 100, ctr: 0.1 };
   for (const missingPeriod of ['current', 'previous'] as const) {

@@ -68,6 +68,7 @@ type ActionKey =
   | 'review_zero_impression_scope'
   | 'ctr_zero'
   | 'investigate_drop'
+  | 'investigate_aggregate_drop'
   | 'promote_rising'
   | 'celebrate_and_double_down'
   | 'publish_one_post'
@@ -653,6 +654,20 @@ function pickActionAndBuild(
         headline: 'Search traffic for one of your queries dropped this week',
         why: `Search Console recorded ${bigDrop.prevClicks} clicks for '${escapeMarkdownInline(bigDrop.query)}' last week and ${bigDrop.currentClicks} this week. That is a measured decline, but Search Console alone does not establish whether the cause was ranking movement, demand, SERP features, a site change, or competition.`,
         how: `1. In Search Console, filter to '${escapeMarkdownInline(bigDrop.query)}' for both weeks and compare Pages, impressions, CTR, average position, Devices, and Countries.\n2. Review site changes made before the decline and treat them as hypotheses, not proven causes.\n3. If the same page lost useful visibility across supporting metrics, investigate that page and its search intent before changing it.`,
+      },
+    };
+  }
+
+  const impressionsChange = percentageChangeOrNull(currentTotals.impressions, prevTotals.impressions);
+  const clicksChange = percentageChangeOrNull(currentTotals.clicks, prevTotals.clicks);
+  if ((impressionsChange !== null && impressionsChange <= -25) ||
+      (clicksChange !== null && clicksChange <= -25)) {
+    return {
+      key: 'investigate_aggregate_drop',
+      item: {
+        headline: 'Investigate the decline in recorded search traffic',
+        why: `The selected scope went from ${formatNumber(prevTotals.impressions)} to ${formatNumber(currentTotals.impressions)} impressions and from ${formatNumber(prevTotals.clicks)} to ${formatNumber(currentTotals.clicks)} clicks. At least one aggregate metric fell by 25% or more. This does not establish the cause; an isolated query gain or better average position may coexist with a broader loss. Consider the absolute counts before judging the severity.`,
+        how: '1. Keep the same dates, search type and filters in Search Console and compare Queries, Pages, Devices and Countries.\n2. Check date-grouped evidence for when the decline occurred; bounded query samples and a changed impression mix cannot establish its cause.\n3. Investigate the affected pages and inspect representative URLs where indexing is relevant before deciding on changes.',
       },
     };
   }
