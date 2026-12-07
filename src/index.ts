@@ -28,7 +28,7 @@ import {
   submitSitemap,
   deleteSitemap,
   getSitemap,
-  hasRecordedPosition,
+  comparableAveragePosition,
   processQuickWins,
   processCannibalization,
   processContentDecay,
@@ -660,7 +660,7 @@ const PAGE_QUERIES_OUTPUT_SCHEMA = {
     z.object({
       query: z.string(),
       ...METRIC_OUTPUT_SCHEMA,
-      position: z.number().nullable().describe('Average position when Google supplies it; null preserves measured clicks and impressions without a reported rank.'),
+      position: z.number().nullable().describe('Average position of at least one with positive observed impressions; null preserves measured clicks and impressions without usable position evidence.'),
     }),
   ),
   pagination: SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA,
@@ -685,7 +685,7 @@ const QUERY_PAGES_OUTPUT_SCHEMA = {
     z.object({
       page: z.string(),
       ...METRIC_OUTPUT_SCHEMA,
-      position: z.number().nullable().describe('Observed average position, or null if Google did not return this optional metric.'),
+      position: z.number().nullable().describe('Average position of at least one with positive observed impressions, or null without usable position evidence.'),
     }),
   ),
   pagination: SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA,
@@ -841,7 +841,7 @@ const INDEXED_PAGES_OUTPUT_SCHEMA = {
   pages: z.array(z.object({
     page: z.string(),
     ...METRIC_OUTPUT_SCHEMA,
-    position: z.number().nullable().describe('Average position when supplied by Google; null means this optional metric was not reported.'),
+    position: z.number().nullable().describe('Average position of at least one with positive observed impressions on supported surfaces; null means usable position evidence is unavailable.'),
   })),
   page_contains: z.string().nullable(),
   page_url: EXACT_PAGE_URL_SCHEMA.optional().describe('Exact property-validated page URL when selected with Google-side page equality.'),
@@ -864,7 +864,9 @@ const SEARCH_VISIBLE_PAGES_DESCRIPTION =
   'List pages with observed Search Console impressions in the requested period on Web (default), Image, Video, Search News-tab, Discover, Google News or webMultimodal (Lens/Circle to Search), optionally scoped to a URL section or one exact page, supported query topic or exact query, and single or combined searcher countries/devices. Exact-page and exact-query modes use Google-side case-sensitive equality instead of substring matching. Combined lists use Google-side OR within each dimension and AND across dimensions in one read, not separate market attribution. webMultimodal, Discover and Google News do not support query or query_contains. Preserve observed clicks and impressions when Google omits optional average position (reported as null, not rank zero). This is performance data, not an index-coverage inventory: a URL can be indexed even when it is absent here, and Search Analytics can omit some page-level detail. Use urls.inspect or urls.inspect_many for URL-level index status.';
 
 const SEARCH_VISIBLE_PAGES_NOTE =
-  'These are observed Search Analytics performance rows, including pages for which Google omits optional average position (position=null). This is not a complete list of indexed URLs. Absence does not mean a URL is unindexed. Use urls.inspect or urls.inspect_many for URL-level index status.';
+  'These are observed Search Analytics performance rows, including pages without usable average-position evidence (position=null). Average position requires positive impressions and a recorded value of at least one on a supported surface. This is not a complete list of indexed URLs. Absence does not mean a URL is unindexed. Use urls.inspect or urls.inspect_many for URL-level index status.';
+
+const DRILLDOWN_POSITION_NOTE = ' Average position requires positive observed impressions and a recorded value of at least one; otherwise it is null.';
 
 const COMMON_RETURNED_ROWS_COMPARISON_NOTE =
   'Comparisons use only dimension keys returned in both period responses. A key missing from one Search Analytics response is not treated as zero because Google does not guarantee every data row.';
@@ -3367,7 +3369,7 @@ class GscMcpRuntime {
             clicks: row.clicks,
             impressions: row.impressions,
             ctr: row.ctr,
-            position: row.position ?? null,
+            position: comparableAveragePosition(row),
           }) : undefined);
         const bounded = windowSourceRows(
           rows.items,
@@ -3390,13 +3392,13 @@ class GscMcpRuntime {
           device: device ?? null,
           countries: countries?.map((value) => value.toUpperCase()) ?? null,
           devices: devices ?? null,
-          scope_note: countries || devices
+          scope_note: (countries || devices
             ? 'Queries reflect one combined Google-side searcher segment (OR within country/device lists, AND across dimensions and exact page/topic filters), not separately measured country/device traffic. Searcher country is not page language; pagination and omitted rows mean this is not exhaustive and missing rows are not zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.'
             : country || device
             ? `Queries are filtered to the requested ${country ? 'searcher country' : ''}${country && device ? ' and ' : ''}${device ? 'device' : ''} and optional query topic at Google before pagination; these are not all queries for this page${device ? ' or all-device results' : ''}, and missing rows do not mean zero impressions.${country ? ' Searcher country is not page language.' : ''} Missing average position is null, not zero; observed clicks and impressions are retained.`
             : query_contains
               ? 'Queries are filtered to the requested case-insensitive topic substring at Google before pagination; these are not all queries for this page, and missing rows do not mean zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.'
-            : 'Observed page/query rows may be incomplete because Search Console can omit or truncate data; missing rows do not mean zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.',
+            : 'Observed page/query rows may be incomplete because Search Console can omit or truncate data; missing rows do not mean zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.') + DRILLDOWN_POSITION_NOTE,
           queries: bounded.items,
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,
@@ -3491,7 +3493,7 @@ class GscMcpRuntime {
             clicks: row.clicks,
             impressions: row.impressions,
             ctr: row.ctr,
-            position: hasRecordedPosition(row) ? row.position : null,
+            position: comparableAveragePosition(row),
           }) : undefined);
         const bounded = windowSourceRows(
           rows.items,
@@ -3514,13 +3516,13 @@ class GscMcpRuntime {
           device: device ?? null,
           countries: countries?.map((value) => value.toUpperCase()) ?? null,
           devices: devices ?? null,
-          scope_note: countries || devices
+          scope_note: (countries || devices
             ? 'Pages reflect one combined Google-side searcher segment (OR within country/device lists, AND across dimensions and exact query/page filters), not separately measured country/device traffic. Searcher country is not page language; these observed rows are not property-wide, and absent rows do not prove zero impressions. Missing position is null, not zero.'
             : country || device
             ? `Pages are filtered to the requested ${country ? 'searcher country' : ''}${country && device ? ' and ' : ''}${device ? 'device' : ''} and optional URL substring at Google before pagination; observed rows are not property-wide${device ? ' or all-device totals' : ''}, and absent rows are not evidence of zero impressions.${country ? ' Searcher country is not page language.' : ''} Missing average position is null, not zero; observed clicks and impressions are retained.`
             : page_contains
               ? 'Pages are filtered to the requested URL substring at Google before pagination; observed rows are not property-wide, and absent rows are not evidence of zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.'
-            : 'Observed query/page rows may be incomplete because Search Console can omit or truncate data; absent rows are not evidence of zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.',
+            : 'Observed query/page rows may be incomplete because Search Console can omit or truncate data; absent rows are not evidence of zero impressions. Missing average position is null, not zero; observed clicks and impressions are retained.') + DRILLDOWN_POSITION_NOTE,
           pages: bounded.items,
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,
@@ -4341,7 +4343,7 @@ class GscMcpRuntime {
             clicks: row.clicks,
             impressions: row.impressions,
             ctr: row.ctr,
-            position: row.position ?? null,
+            position: comparableAveragePosition(row),
           }) : undefined);
         const bounded = windowSourceRows(
           pages.items,
@@ -4630,7 +4632,7 @@ class GscMcpRuntime {
             .slice(0, observed_only_sample_limit)
             .map((row) => ({
               key: row.keys![0], clicks: row.clicks, impressions: row.impressions,
-              ctr: row.ctr, position: row.position ?? null,
+              ctr: row.ctr, position: comparableAveragePosition(row),
             }));
         };
         const bounded = windowKnownResults(comparison, start_row, limit);
@@ -4693,7 +4695,7 @@ class GscMcpRuntime {
             sample_limit: observed_only_sample_limit,
             period_a_only_samples: sampleObservedOnly(sourceA.rows, keysB),
             period_b_only_samples: sampleObservedOnly(sourceB.rows, keysA),
-            note: `Counts reflect distinct returned dimension keys, including rows without average position. Each sample lists up to ${observed_only_sample_limit} one-period-only keys ranked by observed impressions, not an exhaustive list. Missing rows are not zero traffic or proof that a key appeared/disappeared; one-period-only keys are not compared.`,
+            note: `Counts reflect distinct returned dimension keys, including rows without average position. Each sample lists up to ${observed_only_sample_limit} one-period-only keys ranked by observed impressions, not an exhaustive list. Missing rows are not zero traffic or proof that a key appeared/disappeared; one-period-only keys are not compared. Sample positions require positive observed impressions and a recorded position of at least one on a supported surface.`,
           },
           data_state,
           preliminary_data_possible: data_state !== 'final',

@@ -5049,8 +5049,16 @@ describe('Worker orchestration', () => {
           const dimensions = body.dimensions as string[];
           return response({
             rows: dimensions[0] === 'query'
-              ? [{ keys: ['seo audit'], clicks: 7, impressions: 90, ctr: 0.077 }]
-              : [{ keys: ['https://example.com/seo-audit/'], clicks: 7, impressions: 90, ctr: 0.077, position: 8.2 }],
+              ? [
+                  { keys: ['seo audit'], clicks: 7, impressions: 90, ctr: 0.077 },
+                  { keys: ['seo tools'], clicks: 2, impressions: 40, ctr: 0.05, position: 0.5 },
+                  { keys: ['seo guide'], clicks: 0, impressions: 0, ctr: 0, position: 4 },
+                ]
+              : [
+                  { keys: ['https://example.com/seo-audit/'], clicks: 7, impressions: 90, ctr: 0.077, position: 8.2 },
+                  { keys: ['https://example.com/tools/'], clicks: 2, impressions: 40, ctr: 0.05, position: 0 },
+                  { keys: ['https://example.com/guide/'], clicks: 0, impressions: 0, ctr: 0, position: 4 },
+                ],
           });
         }
         throw new Error(`Unexpected outbound request: ${url}`);
@@ -5086,7 +5094,11 @@ describe('Worker orchestration', () => {
         start_date: '2026-08-01',
         end_date: '2026-08-31',
         search_type: 'web',
-        queries: [{ query: 'seo audit', clicks: 7, impressions: 90, position: null }],
+        queries: [
+          { query: 'seo audit', clicks: 7, impressions: 90, position: null },
+          { query: 'seo tools', clicks: 2, impressions: 40, position: null },
+          { query: 'seo guide', clicks: 0, impressions: 0, position: null },
+        ],
         scope_note: expect.stringContaining('Missing average position is null, not zero; observed clicks and impressions are retained.'),
         data_state: 'all',
         preliminary_data_possible: true,
@@ -5097,7 +5109,11 @@ describe('Worker orchestration', () => {
         start_date: '2026-08-01',
         end_date: '2026-08-31',
         search_type: 'web',
-        pages: [{ page: 'https://example.com/seo-audit/' }],
+        pages: [
+          { page: 'https://example.com/seo-audit/', position: 8.2 },
+          { page: 'https://example.com/tools/', clicks: 2, impressions: 40, position: null },
+          { page: 'https://example.com/guide/', clicks: 0, impressions: 0, position: null },
+        ],
         data_state: 'final',
         preliminary_data_possible: false,
       });
@@ -9022,12 +9038,14 @@ describe('Worker orchestration', () => {
           return response({ access_token: 'surface-pages-access', expires_in: 3600 });
         }
         if (url.endsWith('/searchAnalytics/query')) {
-          requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
           return response({ rows: [{
             keys: ['https://example.com/visual/guide/'],
             clicks: 3,
             impressions: 40,
             ctr: 0.075,
+            ...(body.type === 'discover' ? { position: 6 } : body.type === 'image' ? { position: 0 } : {}),
           }] });
         }
         throw new Error(`Unexpected outbound request: ${url}`);
@@ -9072,7 +9090,7 @@ describe('Worker orchestration', () => {
         row_limit: 25,
         search_type: 'image',
         query_contains: 'diagram',
-      })) as { structuredContent: { search_type?: string } };
+      })) as { structuredContent: { search_type?: string; pages: Array<{ position: number | null }> } };
       expect(requests[2]).toMatchObject({
         type: 'image',
         dimensionFilterGroups: [{ filters: [
@@ -9080,6 +9098,7 @@ describe('Worker orchestration', () => {
         ] }],
       });
       expect(image.structuredContent.search_type).toBe('image');
+      expect(image.structuredContent.pages[0].position).toBeNull();
 
       for (const unsupported of ['webMultimodal', 'discover', 'googleNews']) {
         const rejected = await registered['indexing.list_pages'].handler({
@@ -9234,8 +9253,8 @@ describe('Worker orchestration', () => {
               },
               ...(body.startDate === '2026-09-01'
                 ? [
-                    { keys: ['not-comparable'], clicks: 2, impressions: 30, ctr: 0.067 },
-                    { keys: ['highest only'], clicks: 7, impressions: 80, ctr: 0.0875 },
+                    { keys: ['not-comparable'], clicks: 2, impressions: 30, ctr: 0.067, position: 0.5 },
+                    { keys: ['highest only'], clicks: 7, impressions: 80, ctr: 0.0875, position: 0 },
                     { keys: ['small only'], clicks: 0, impressions: 1, ctr: 0 },
                   ]
                 : []),
@@ -10207,6 +10226,7 @@ describe('Worker orchestration', () => {
             clicks: body.startDate === '2026-09-01' ? 30 : 10,
             impressions: body.startDate === '2026-09-01' ? 400 : 200,
             ctr: body.startDate === '2026-09-01' ? 0.075 : 0.05,
+            position: body.startDate === '2026-09-01' ? 6 : 8,
           }] });
         }
         throw new Error(`Unexpected outbound request: ${url}`);

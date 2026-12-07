@@ -80,6 +80,23 @@ test('querySearchAnalytics preserves rows when Google sends no optional metadata
   assert.equal('metadata' in response, false);
 });
 
+test('querySearchAnalytics ignores provider position fields on positionless surfaces', async () => {
+  const pageRows = [
+    { keys: ['https://example.com/a'], clicks: 4, impressions: 80, ctr: 0.05, position: 0 },
+    { keys: ['https://example.com/b'], clicks: 2, impressions: 40, ctr: 0.05, position: 6 },
+    { keys: ['https://example.com/c'], clicks: 1, impressions: 20, ctr: 0.05 },
+  ];
+  for (const type of ['discover', 'googleNews', 'web', 'news'] as const) {
+    const result = await withMockFetch({ rows: pageRows, responseAggregationType: 'byPage' }, () =>
+      querySearchAnalytics('token', 'sc-domain:example.com', { ...QUERY, dimensions: ['page'], type }),
+    );
+    assert.equal(result.responseAggregationType, 'byPage');
+    assert.deepEqual(result.rows, type === 'discover' || type === 'googleNews'
+      ? pageRows.map(({ position: _position, ...row }) => row)
+      : pageRows);
+  }
+});
+
 test('querySearchAnalytics rejects repeated grouped tuples without retrying', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;

@@ -1437,7 +1437,11 @@ export async function querySearchAnalytics(
             : {}),
         };
   return {
-    rows,
+    // These surfaces have no ranking metric, even if a provider response
+    // includes a placeholder position field. Keep the other observed metrics.
+    rows: body.type === 'discover' || body.type === 'googleNews'
+      ? rows.map(({ position: _position, ...row }) => row)
+      : rows,
     ...(data.responseAggregationType !== undefined
       ? { responseAggregationType: data.responseAggregationType as string }
       : {}),
