@@ -7490,6 +7490,49 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('retains provider-filtered Unicode query matches in cannibalization evidence', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'cannibal-unicode-scope-user', email: 'cannibal-unicode-scope@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    // Unicode case folding can equate final sigma and sigma, whereas JS
+    // toLowerCase().includes() does not. Google owns the substring scope.
+    const expression = '\u03c3';
+    const query = 'search \u03c2';
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toContain('/searchAnalytics/query');
+        const body = JSON.parse(String(init?.body));
+        expect(body.dimensions).toEqual(['query', 'page']);
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and', filters: [{ dimension: 'query', operator: 'contains', expression }],
+        }]);
+        requests += 1;
+        return response({ rows: [
+          { keys: [query, 'https://example.com/a'], clicks: 20, impressions: 200, ctr: 0.1, position: 7 },
+          { keys: [query, 'https://example.com/b'], clicks: 10, impressions: 100, ctr: 0.1, position: 9 },
+        ] });
+      };
+      const result = await registered['insights.cannibalization'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        query_contains: expression, min_impressions: 1, min_page_percentage: 1,
+        limit: 20, start_row: 0,
+      }) as { structuredContent: { candidates: Array<{ query: string; page_count: number; total_impressions: number; total_clicks: number }> } };
+      expect(result.structuredContent.candidates).toMatchObject([
+        { query, page_count: 2, total_impressions: 300, total_clicks: 30 },
+      ]);
+      expect(requests).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('filters cannibalization by searcher country alongside locale and query before pagination', async () => {
     const server = await createGscMcpServer(
       workerEnv,

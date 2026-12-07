@@ -3834,15 +3834,14 @@ class GscMcpRuntime {
           } : {}),
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
-        const queryFilter = query_contains?.toLowerCase();
+        // The source is already filtered at Google and checked by
+        // querySearchAnalytics. Local Unicode case folding can discard valid
+        // provider-matched queries and understate competing-page evidence.
         const cannibalizationCandidates = processCannibalization(
           source.rows,
           min_impressions,
           min_page_percentage,
         )
-          .filter((candidate) =>
-            query !== undefined ? candidate.query === query : !queryFilter || candidate.query.toLowerCase().includes(queryFilter)
-          )
           .map((candidate) => {
             const boundedPages = takeBoundedItems(candidate.pages, 10, 12_000);
             return {
