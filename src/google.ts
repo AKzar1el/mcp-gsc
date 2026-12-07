@@ -1868,7 +1868,7 @@ export function processContentDecay(
     recentMap.set(row.keys![0], {
       clicks: row.clicks,
       impressions: row.impressions,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
@@ -1879,7 +1879,7 @@ export function processContentDecay(
     const page = row.keys![0];
     const prevClicks = row.clicks;
     const prevImps = row.impressions;
-    const prevPos = row.position ?? null;
+    const prevPos = comparableAveragePosition(row);
 
     const recent = recentMap.get(page);
     if (!recent) continue;
