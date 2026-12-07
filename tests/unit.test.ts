@@ -3191,6 +3191,41 @@ test('processContentDecay: preserves observed click declines when average positi
   assert.equal(results[1].position_change, null);
 });
 
+test('processContentDecay: only uses impression-backed positions at or above one', () => {
+  const [falseDecline, falseImprovement, noImpressions, valid] = [
+    'https://example.com/false-decline',
+    'https://example.com/false-improvement',
+    'https://example.com/no-impressions',
+    'https://example.com/valid',
+  ];
+  const results = processContentDecay(
+    [
+      { keys: [falseDecline], clicks: 20, impressions: 100, ctr: 0.2, position: 5 },
+      { keys: [falseImprovement], clicks: 2, impressions: 120, ctr: 2 / 120, position: 0.5 },
+      { keys: [noImpressions], clicks: 0, impressions: 0, ctr: 0, position: 9 },
+      { keys: [valid], clicks: 20, impressions: 100, ctr: 0.2, position: 5.5 },
+    ],
+    [
+      { keys: [falseDecline], clicks: 30, impressions: 100, ctr: 0.3, position: 0.5 },
+      { keys: [falseImprovement], clicks: 3, impressions: 100, ctr: 0.03, position: 5 },
+      { keys: [noImpressions], clicks: 30, impressions: 100, ctr: 0.3, position: 4 },
+      { keys: [valid], clicks: 30, impressions: 100, ctr: 0.3, position: 2.5 },
+    ],
+  );
+  const byPage = new Map(results.map((result) => [result.page, result]));
+  assert.equal(byPage.get(falseDecline)?.classification, 'weak_insufficient_evidence');
+  assert.equal(byPage.get(falseDecline)?.previous_position, null);
+  assert.equal(byPage.get(falseDecline)?.position_change, null);
+  assert.equal(byPage.get(falseImprovement)?.classification, 'weak_insufficient_evidence');
+  assert.equal(byPage.get(falseImprovement)?.recent_position, null);
+  assert.equal(byPage.get(noImpressions)?.classification, 'likely_decay');
+  assert.equal(byPage.get(noImpressions)?.recent_impressions, 0);
+  assert.equal(byPage.get(noImpressions)?.recent_position, null);
+  assert.equal(byPage.get(noImpressions)?.position_change, null);
+  assert.equal(byPage.get(valid)?.classification, 'likely_decay');
+  assert.equal(byPage.get(valid)?.position_change, 3);
+});
+
 test('requestIndexing: sends POST request to the correct indexing endpoint for an eligible JobPosting URL', async () => {
   const mockResult = {
     urlNotificationMetadata: {
