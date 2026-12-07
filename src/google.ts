@@ -1719,7 +1719,7 @@ export function processCannibalization(
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
@@ -1732,6 +1732,7 @@ export function processCannibalization(
     const competingPages = pages
       .filter((p) =>
         totalImpressions > 0 &&
+        p.impressions > 0 &&
         p.impressions >= minImpressions &&
         (p.impressions / totalImpressions) * 100 >= minPagePercentage
       )

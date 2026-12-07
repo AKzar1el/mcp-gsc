@@ -5,7 +5,7 @@ export const CANNIBALIZATION_MIN_IMPRESSIONS_SCHEMA = z
   .int()
   .min(0)
   .default(50)
-  .describe('Minimum impressions for a page-query pair to be considered. Must be at least 0. Default is 50.');
+  .describe('Minimum impressions for a page-query pair to be considered. Must be at least 0; even at 0, only pages with positive observed impressions qualify. Default is 50.');
 
 export const CANNIBALIZATION_MIN_PAGE_PERCENTAGE_SCHEMA = z
   .number()

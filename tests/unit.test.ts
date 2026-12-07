@@ -3092,6 +3092,27 @@ test('processCannibalization: retains measured competing-page traffic without op
   assert.equal(candidate.pages[1].impression_share, 44.4);
 });
 
+test('processCannibalization: requires observed impressions and valid average positions even at zero thresholds', () => {
+  const rows = [
+    { keys: ['single', 'https://example.com/a'], clicks: 4, impressions: 80, ctr: 0.05, position: 5 },
+    { keys: ['single', 'https://example.com/b'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+    { keys: ['overlap', 'https://example.com/a'], clicks: 20, impressions: 100, ctr: 0.2, position: 8.5 },
+    { keys: ['overlap', 'https://example.com/b'], clicks: 4, impressions: 80, ctr: 0.05, position: 0 },
+    { keys: ['overlap', 'https://example.com/c'], clicks: 1, impressions: 20, ctr: 0.05, position: 0.5 },
+    { keys: ['overlap', 'https://example.com/d'], clicks: 0, impressions: 0, ctr: 0, position: 9 },
+  ];
+
+  const candidates = processCannibalization(rows, 0, 0);
+  assert.deepEqual(candidates.map(candidate => candidate.query), ['overlap']);
+  assert.equal(candidates[0].total_impressions, 200);
+  assert.equal(candidates[0].total_clicks, 25);
+  assert.deepEqual(candidates[0].pages.map(({ page, position, impression_share }) => ({ page, position, impression_share })), [
+    { page: 'https://example.com/a', position: 8.5, impression_share: 50 },
+    { page: 'https://example.com/b', position: null, impression_share: 40 },
+    { page: 'https://example.com/c', position: null, impression_share: 10 },
+  ]);
+});
+
 test('processContentDecay: identifies page traffic drop and calculates click drop metrics', () => {
   const recentRows = [
     { keys: ['page1'], clicks: 50, impressions: 1000, ctr: 0.05, position: 5 }, // decay (from 100 to 50)

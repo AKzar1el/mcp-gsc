@@ -7367,7 +7367,7 @@ describe('Worker orchestration', () => {
     }
   });
 
-  it('preserves positionless competing-page evidence in cannibalization tool responses', async () => {
+  it('preserves positionless competing-page evidence and excludes zero-impression overlap in cannibalization tool responses', async () => {
     const server = await createGscMcpServer(
       workerEnv,
       { google_id: 'cannibal-positionless-user', email: 'cannibal-positionless@example.test' },
@@ -7385,20 +7385,24 @@ describe('Worker orchestration', () => {
         return response({ rows: [
           { keys: ['shared intent', 'https://example.com/a'], clicks: 20, impressions: 100, ctr: 0.2, position: 8 },
           { keys: ['shared intent', 'https://example.com/b'], clicks: 4, impressions: 80, ctr: 0.05 },
+          { keys: ['shared intent', 'https://example.com/c'], clicks: 1, impressions: 20, ctr: 0.05, position: 0.5 },
+          { keys: ['shared intent', 'https://example.com/d'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+          { keys: ['single page', 'https://example.com/a'], clicks: 2, impressions: 40, ctr: 0.05, position: 9 },
+          { keys: ['single page', 'https://example.com/b'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
         ] });
       };
       const result = (await registered['insights.cannibalization'].handler({
         site_url: 'sc-domain:example.com',
         start_date: '2026-07-01',
         end_date: '2026-07-31',
-        min_impressions: 50,
-        min_page_percentage: 10,
+        min_impressions: 0,
+        min_page_percentage: 0,
       })) as { structuredContent: {
         candidates: Array<{ total_clicks: number; total_impressions: number; pages: Array<{ position: number | null }> }>;
       } };
       expect(result.structuredContent.candidates).toHaveLength(1);
-      expect(result.structuredContent.candidates[0]).toMatchObject({ total_clicks: 24, total_impressions: 180 });
-      expect(result.structuredContent.candidates[0].pages.map((page) => page.position)).toEqual([8, null]);
+      expect(result.structuredContent.candidates[0]).toMatchObject({ query: 'shared intent', total_clicks: 25, total_impressions: 200 });
+      expect(result.structuredContent.candidates[0].pages.map((page) => page.position)).toEqual([8, null, null]);
       expect(requests).toBe(1);
     } finally {
       globalThis.fetch = originalFetch;
