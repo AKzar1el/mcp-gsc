@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isValidCalendarDate, SEARCH_CONSOLE_TIME_ZONE } from './date-validation';
 import {
   assertSearchAnalyticsQueryCompatible,
+  comparableAveragePosition,
   querySearchAnalytics,
   type DataState,
   type DimensionFilterGroup,
@@ -405,7 +406,7 @@ export function buildIncidentTimeline(
       clicks: row ? row.clicks : null,
       impressions: row ? row.impressions : null,
       ctr: row && row.impressions > 0 ? row.clicks / row.impressions : null,
-      position: row && row.impressions > 0 && positionSupported ? row.position ?? null : null,
+      position: row && positionSupported ? comparableAveragePosition(row) : null,
     };
   });
   const baseline = periodMetrics(plan.baseline, daily, positionSupported);
@@ -445,7 +446,7 @@ export function buildIncidentTimeline(
     pooled_ctr: aggregateRow && aggregateRow.impressions > 0
       ? aggregateRow.clicks / aggregateRow.impressions : null,
     impression_weighted_position: aggregateRow && positionSupported
-      && aggregateRow.impressions > 0 ? aggregateRow.position ?? null : null,
+      ? comparableAveragePosition(aggregateRow) : null,
     daily_alignment: alignment,
   };
   return {

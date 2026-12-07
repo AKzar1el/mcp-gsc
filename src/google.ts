@@ -886,6 +886,12 @@ export function hasRecordedPosition(
   return row.position !== undefined;
 }
 
+/** A ranking inference needs a finite, one-based position and observed impressions. */
+function hasObservedAveragePosition(row: SearchAnalyticsRow): row is PositionedSearchAnalyticsRow {
+  return row.impressions > 0 && hasRecordedPosition(row) &&
+    Number.isFinite(row.position) && row.position >= 1;
+}
+
 export interface SearchAnalyticsResponseMetadata {
   first_incomplete_date?: string;
   first_incomplete_hour?: string;
@@ -1658,7 +1664,7 @@ export function processQuickWins(
   maxCtr?: number,
 ): QuickWinResult[] {
   return rows
-    .filter(hasRecordedPosition)
+    .filter(hasObservedAveragePosition)
     .filter(
       (row) =>
         (row.keys?.length ?? 0) >= 2 &&
@@ -2853,10 +2859,8 @@ function calculatePercentageChange(current: number, baseline: number): number | 
   return Math.round(((current - baseline) / baseline) * 1000) / 10;
 }
 
-function comparableAveragePosition(row: SearchAnalyticsRow): number | null {
-  // Average position starts at one and requires observed impressions.
-  return row.impressions > 0 && row.position !== undefined &&
-    Number.isFinite(row.position) && row.position >= 1 ? row.position : null;
+export function comparableAveragePosition(row: SearchAnalyticsRow): number | null {
+  return hasObservedAveragePosition(row) ? row.position : null;
 }
 
 export function processPerformanceComparison(

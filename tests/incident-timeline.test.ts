@@ -214,6 +214,28 @@ test('fully omitted provider dates are not counted as zero or an incident declin
   assert.equal(result.change_points.length, 0);
 });
 
+test('invalid average positions do not become daily or property-level ranking evidence', () => {
+  const args = input({ start_date: '2026-09-01', end_date: '2026-09-04', include_property_aggregate: true });
+  for (const position of [0, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const result = analyze(args, [
+      row('2026-09-01', 5, 50, position),
+      row('2026-09-02', 5, 50, 1),
+      row('2026-09-03', 5, 50, 4),
+      row('2026-09-04', 0, 0, 8),
+    ], { aggregate: { rows: [{ clicks: 15, impressions: 150, ctr: 0.1, position }] } });
+    assert.equal(result.daily[0].position, null);
+    assert.equal(result.daily[1].position, 1);
+    assert.equal(result.daily[3].position, null);
+    assert.equal(result.baseline.position_coverage, 'partially_missing');
+    assert.equal(result.baseline.impressions, 100);
+    assert.equal(result.baseline.impression_weighted_position, null);
+    assert.equal(result.incident.impression_weighted_position, 4);
+    assert.equal(result.comparison.impression_weighted_position_change, null);
+    assert.equal(result.property_aggregate?.impression_weighted_position, null);
+    assert.equal(result.property_aggregate?.impressions, 150);
+  }
+});
+
 test('unexpected duplicate or out-of-range provider date rows fail closed', () => {
   const args = input({ start_date: '2026-09-01', end_date: '2026-09-04' });
   assert.throws(() => analyze(args, [

@@ -3040,6 +3040,16 @@ test('processQuickWins: optional CTR ceiling keeps low-click opportunities and z
   assert.deepEqual(processQuickWins(rows, 100, 8, 20, 0).map((row) => row.query), ['no clicks']);
 });
 
+test('processQuickWins: requires a valid average position backed by impressions', () => {
+  const rows = [
+    { keys: ['zero impressions', 'page1'], clicks: 0, impressions: 0, ctr: 0, position: 8 },
+    { keys: ['sub-one position', 'page2'], clicks: 0, impressions: 100, ctr: 0, position: 0.5 },
+    { keys: ['missing position', 'page3'], clicks: 0, impressions: 100, ctr: 0 },
+    { keys: ['valid position', 'page4'], clicks: 0, impressions: 1, ctr: 0, position: 1 },
+  ];
+  assert.deepEqual(processQuickWins(rows, 0, 0.1, 20, 0).map(row => row.query), ['valid position']);
+});
+
 test('processCannibalization: groups by query and finds multiple pages with min impressions and share percentage', () => {
   const rows = [
     // Cannibalized query: query1 is split across page1 and page2
