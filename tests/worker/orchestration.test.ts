@@ -10532,6 +10532,52 @@ describe('Worker orchestration', () => {
       globalThis.fetch = originalFetch;
     }
   });
+  it('keeps zero-impression weekly digest advice within the selected scope', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-zero-scope-user', email: 'digest-zero-scope@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    try {
+      globalThis.fetch = async (_input, init) => {
+        requests += 1;
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        if (body.dimensions.length !== 0) return response({ rows: [] });
+        const current = body.startDate === '2026-09-11';
+        return response({ rows: [{ keys: [], clicks: current ? 0 : 1, impressions: current ? 0 : 10, ctr: current ? 0 : 0.1 }] });
+      };
+      const base = { site_url: 'sc-domain:example.com', end_date: '2026-09-17' };
+      const unfiltered = await handler(base);
+      expect(unfiltered.isError).not.toBe(true);
+      expect(unfiltered.content[0]?.text).toContain('No Google Search impressions were recorded this week');
+      expect(unfiltered.content[0]?.text).toContain('inspect your homepage');
+      const exactPage = await handler({ ...base, page_url: 'https://example.com/de/pricing/', query: 'Technical SEO', devices: ['mobile', 'tablet'] });
+      expect(exactPage.isError).not.toBe(true);
+      expect(exactPage.content[0]?.text).toContain('No Google Search impressions were recorded in the selected scope');
+      expect(exactPage.content[0]?.text).toContain('inspect the exact selected page');
+      expect(exactPage.content[0]?.text).toContain('/de/pricing/');
+      expect(exactPage.content[0]?.text).toContain('retain the exact dates, search type and all selected filters');
+      expect(exactPage.content[0]?.text).not.toContain('inspect your homepage');
+      const segment = await handler({ ...base, countries: ['DEU', 'AUT'], device: 'mobile' });
+      expect(segment.isError).not.toBe(true);
+      expect(segment.content[0]?.text).toContain('No Google Search impressions were recorded in the selected scope');
+      expect(segment.content[0]?.text).toContain('not necessarily the property as a whole');
+      expect(segment.content[0]?.text).toContain('representative URL known to belong to the selected scope');
+      expect(segment.content[0]?.text).not.toContain('inspect your homepage');
+      expect(requests).toBe(15);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('rejects an oversized weekly digest without returning partial Markdown', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const server = await createGscMcpServer(

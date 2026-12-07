@@ -64,6 +64,7 @@ interface ObservedQueryOverlap {
 
 type ActionKey =
   | 'indexing_blocked'
+  | 'review_zero_impression_scope'
   | 'ctr_zero'
   | 'investigate_drop'
   | 'promote_rising'
@@ -399,7 +400,10 @@ export async function generateWeeklyDigest(
 
   const movers = computeMovers(currentQueries, prevQueries);
   const action = searchType === 'web'
-    ? pickActionAndBuild(currentTotals, prevTotals, movers, currentQueries)
+    ? pickActionAndBuild(currentTotals, prevTotals, movers, currentQueries, {
+        filtered: dimensionFilterGroups !== undefined,
+        pageUrl,
+      })
     : {
         key: 'review_search_surface' as const,
         item: {
@@ -551,8 +555,21 @@ function pickActionAndBuild(
   prevTotals: SiteTotals,
   movers: Movers,
   currentQueries: QueryRow[],
+  scope: { filtered: boolean; pageUrl?: string },
 ): { key: ActionKey; item: ActionItem } {
   if (currentTotals.impressions === 0) {
+    if (scope.filtered) {
+      return {
+        key: 'review_zero_impression_scope',
+        item: {
+          headline: 'No Google Search impressions were recorded in the selected scope this week',
+          why: 'The returned aggregate measures zero impressions for the selected filters, not necessarily the property as a whole. It does not establish that a page is unindexed or that other queries, countries or devices have no traffic.',
+          how: '1. In Search Console Performance, retain the exact dates, search type and all selected filters. Check the previous period and available date-grouped evidence before broadening the scope.\n2. ' + (scope.pageUrl
+            ? `If index status is relevant, inspect the exact selected page ${escapeMarkdownInline(scope.pageUrl)} using URL Inspection. Its indexed-state evidence is URL-level, not specific to a query, device or country.`
+            : 'If index status is relevant, inspect a representative URL known to belong to the selected scope. URL Inspection provides URL-level evidence, not segment-specific traffic.') + '\n3. Investigate visibility or demand within the selected scope before making changes; do not infer a property-wide indexing problem from this result.',
+        },
+      };
+    }
     return {
       key: 'indexing_blocked',
       item: {
