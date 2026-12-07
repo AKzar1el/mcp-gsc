@@ -6545,11 +6545,14 @@ describe('Worker orchestration', () => {
             startDate: string;
             dimensions: string[];
             startRow?: number;
+            dimensionFilterGroups?: Array<{ filters: Array<{ dimension: string; operator: string; expression: string }> }>;
           };
           if ((body.startRow ?? 0) > 0) {
             return response({ rows: [] });
           }
           if (body.dimensions.length === 2) {
+            const topic = body.dimensionFilterGroups?.flatMap((group) => group.filters)
+              .find((filter) => filter.dimension === 'query' && filter.operator === 'contains')?.expression;
             return response({
               rows: Array.from({ length: 800 }, (_, index) => {
                 const queryIndex = Math.floor(index / 2);
@@ -6563,7 +6566,7 @@ describe('Worker orchestration', () => {
                   ctr: 0.001,
                   position: 20 + (index % 2),
                 };
-              }),
+              }).filter((row) => topic === undefined || row.keys[0].toLowerCase().includes(topic.toLowerCase())),
             });
           }
           const isListPageCall = body.startDate === '2026-06-01';
