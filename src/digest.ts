@@ -493,6 +493,9 @@ function computeMovers(current: QueryRow[], prev: QueryRow[]): Movers {
 
   for (const c of current) {
     const query = c.query;
+    // Diagnostic searches and unidentified queries are not content opportunities.
+    // Exclude them before selecting the top five movers.
+    if (!query.trim() || isOperatorQuery(query)) continue;
     const p = prevByQuery.get(query);
     if (!p) continue;
 
@@ -588,18 +591,22 @@ function pickActionAndBuild(
   }
 
   if (currentTotals.impressions > 0 && currentTotals.clicks === 0) {
-    const realQueries = currentQueries.filter((q) => !isOperatorQuery(q.query));
-    const topRealQuery = [...realQueries].sort(
+    const observedQueries = currentQueries.filter((q) => q.query.trim() !== ''
+      && q.impressions > 0 && q.clicks === 0);
+    const realQueries = observedQueries.filter((q) => !isOperatorQuery(q.query));
+    const topRealQuery = realQueries.sort(
       (a, b) => b.impressions - a.impressions,
     )[0];
 
     if (!topRealQuery) {
-      if (currentQueries.length === 0) {
+      if (observedQueries.length === 0) {
         return {
           key: 'ctr_zero',
           item: {
-            headline: 'Search impressions recorded without visible query rows',
-            why: "Search Console recorded " + formatNumber(currentTotals.impressions) + " impressions and zero clicks, but returned no query rows in this bounded result. Missing rows do not establish which searches produced the impressions.",
+            headline: currentQueries.length === 0
+              ? 'Search impressions recorded without visible query rows'
+              : 'Search impressions recorded without usable zero-click query evidence',
+            why: `Search Console recorded ${formatNumber(currentTotals.impressions)} impressions and zero clicks, but returned ${currentQueries.length === 0 ? 'no query rows' : 'no identified query with observed impressions and zero clicks'} in this bounded result. Missing or unusable rows do not establish which searches produced the impressions.`,
             how: "1. Open Search Console's Performance report for the same date range and review Queries and Pages together.\n2. Compare impressions, CTR, and average position for visible query/page pairs before changing content or snippets.\n3. Treat missing query rows as limited evidence, not proof that impressions came from search-operator checks.",
           },
         };
@@ -607,8 +614,10 @@ function pickActionAndBuild(
       return {
         key: 'ctr_zero',
         item: {
-          headline: 'The visible query rows are search-operator checks',
-          why: "The query rows available to this digest are operator-style searches such as `site:` or `inurl:`. Those searches can be useful for diagnostics, but they do not prove that your impressions came from branded demand. Search Console's branded-query classification is a separate signal and may not be available for every property.",
+          headline: observedQueries.length === currentQueries.length
+            ? 'The visible query rows are search-operator checks'
+            : 'The identified zero-click queries with impressions are search-operator checks',
+          why: "The identified query rows with impressions and zero clicks in this digest are operator-style searches such as `site:` or `inurl:`. Those searches can be useful for diagnostics, but they do not prove that your impressions came from branded demand. Search Console's branded-query classification is a separate signal and may not be available for every property.",
           how: "1. Open Search Console's Performance report for the same date range and review Queries and Pages together.\n2. If your property offers the Branded/Non-branded query filter, use that instead of inferring brand intent from search operators.\n3. Prioritize non-operator query/page pairs with impressions but no clicks, then compare CTR and average position before deciding whether the page, snippet, or ranking needs work.",
         },
       };
@@ -750,7 +759,7 @@ function renderMarkdown(data: {
   lines.push('## What changed this week');
   lines.push('');
   lines.push(
-    '> Query movers compare only query rows returned in both weekly Search Console result sets. A query missing from one bounded response is not treated as zero because Search Analytics returns top rows and does not guarantee every data row.',
+    '> Query movers compare only identified, non-operator query rows returned in both weekly Search Console result sets. Diagnostic search operators are excluded from movers, not aggregate metrics or returned-row overlap. A query missing from one bounded response is not treated as zero because Search Analytics returns top rows and does not guarantee every data row.',
   );
   lines.push(
     `> **Returned query-row overlap:** ${observedQueryOverlap.current} distinct current-week queries, ${observedQueryOverlap.previous} previous-week queries, ${observedQueryOverlap.common} observed in both. Each period contains at most 25 returned query rows; these counts are not exhaustive.`,
@@ -828,9 +837,9 @@ function renderMarkdown(data: {
       lines.push('Aggregate site totals are stable, but the bounded query results have no shared returned queries. Stability of individual query performance cannot be established from these samples.');
       lines.push('');
     } else {
-      lines.push('### Steady week');
+      lines.push('### Aggregate changes below review thresholds');
       lines.push('');
-      lines.push('Nothing major changed this week. Numbers are stable.');
+      lines.push('Aggregate changes are below the report thresholds and no identified non-operator query met the mover criteria. The bounded query samples do not establish that individual query performance was stable.');
       lines.push('');
     }
   }
@@ -1039,10 +1048,11 @@ function topPageMarkdown(pageUrl: string, displayPage: string): string {
 }
 
 function isOperatorQuery(q: string): boolean {
+  const query = q.trim();
   const prefixOperators =
     /^(site|inurl|intitle|intext|filetype|cache|related|info|link|allintitle|allinurl|allintext|allinanchor):/i;
-  if (prefixOperators.test(q)) return true;
-  if (/ (site|inurl|intitle|intext|filetype):/i.test(q)) return true;
+  if (prefixOperators.test(query)) return true;
+  if (/\s(site|inurl|intitle|intext|filetype):/i.test(query)) return true;
   return false;
 }
 

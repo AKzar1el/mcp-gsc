@@ -1625,6 +1625,51 @@ test('weekly digest does not present operator-only diagnostics as zero-click opp
   }
 });
 
+test('weekly digest prioritizes real query movers before truncating the diagnostic-heavy sample', async () => {
+  const row = (query: string, clicks: number) => ({
+    keys: [query], clicks, impressions: 200, ctr: clicks / 200, position: 15,
+  });
+  const diagnostics = ['site:a.example', 'site:b.example', 'inurl:guide', 'intitle:guide', '  site:c.example', '   '];
+  const restoreFetch = installDigestAnalyticsMock([
+    ...diagnostics.map((query) => row(query, 1)), row('technical seo', 5),
+  ], {
+    currentTotals: { clicks: 11, impressions: 1400, ctr: 11 / 1400, position: 15 },
+    previousTotals: { clicks: 325, impressions: 1400, ctr: 325 / 1400, position: 15 },
+    previousQueryRows: [...diagnostics.map((query) => row(query, 50)), row('technical seo', 25)],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const movers = digest.split('### Searches losing traction')[1]?.split('##')[0] ?? '';
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(movers, /technical seo.*5 clicks this week/);
+    assert.doesNotMatch(movers, /site:|inurl:|intitle:/);
+    assert.match(action, /filter to 'technical seo'/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest withholds query-specific zero-click advice when no identified query has impressions', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['   '], clicks: 0, impressions: 20, ctr: 0, position: 8 },
+    { keys: ['unobserved query'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+    { keys: ['site:example.com'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+  ]);
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(action, /without usable zero-click query evidence/i);
+    assert.match(action, /no identified query with observed impressions and zero clicks/i);
+    assert.doesNotMatch(action, /filter to '|visible query rows are search-operator checks/i);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest does not infer query distribution from missing query rows on growth', async () => {
   const restoreFetch = installDigestAnalyticsMock([], {
     currentTotals: { clicks: 2, impressions: 40, ctr: 0.05, position: 8 },
