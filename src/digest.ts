@@ -78,6 +78,8 @@ interface ActionItem {
   how: string;
 }
 
+const FINALIZED_DIGEST_NOTICE = '> **Finalized-only Search Analytics:** Both periods were requested with Google\'s final data state. This excludes preliminary rows but does not guarantee complete coverage.';
+
 export function resolveWeeklyDigestEndDate(
   endDate: string | undefined,
   today: string,
@@ -335,6 +337,8 @@ export async function generateWeeklyDigest(
       `### Week of ${dates.currentStart} to ${dates.currentEnd}`,
       '',
       ...searchConsoleReviewLines(siteUrl),
+      FINALIZED_DIGEST_NOTICE,
+      '',
       ...(searchTypeNotice ? [searchTypeNotice, ''] : []),
       ...(pageScopeNotice ? [pageScopeNotice, ''] : []),
       ...(deviceScopeNotice ? [deviceScopeNotice, ''] : []),
@@ -724,17 +728,11 @@ function renderMarkdown(data: {
   const siteName = siteDisplayName(siteUrl);
   const lines: string[] = [];
 
-  if (isWithinLast3Days(dates.currentEnd)) {
-    lines.push(
-      `> Note: this digest covers the last 7 days ending ${dates.currentEnd}. Google usually finalizes search data 2–3 days after it happens, so the most recent numbers may still shift slightly.`,
-    );
-    lines.push('');
-  }
-
   lines.push(`# Your weekly site report — ${escapeMarkdownInline(siteName)}`);
   lines.push(`### Week of ${dates.currentStart} to ${dates.currentEnd}`);
   lines.push('');
   lines.push(...searchConsoleReviewLines(siteUrl));
+  lines.push(FINALIZED_DIGEST_NOTICE, '');
   if (searchTypeNotice) lines.push(searchTypeNotice, '');
   if (pageScopeNotice) lines.push(pageScopeNotice, '');
   if (deviceScopeNotice) lines.push(deviceScopeNotice, '');
@@ -1054,15 +1052,6 @@ function isOperatorQuery(q: string): boolean {
   if (prefixOperators.test(query)) return true;
   if (/\s(site|inurl|intitle|intext|filetype):/i.test(query)) return true;
   return false;
-}
-
-function isWithinLast3Days(endDate: string): boolean {
-  const todayISO = getSearchConsoleCalendarDate();
-  const todayUTC = new Date(`${todayISO}T00:00:00Z`);
-  const endUTC = new Date(`${endDate}T00:00:00Z`);
-  const diffDays =
-    (todayUTC.getTime() - endUTC.getTime()) / (1000 * 60 * 60 * 24);
-  return diffDays >= 0 && diffDays <= 3;
 }
 
 function describeSiteLevelMove(

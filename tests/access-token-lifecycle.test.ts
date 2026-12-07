@@ -597,8 +597,13 @@ test('weekly digest queries only finalized Search Console data for all five repo
     return originalMockFetch(input, init);
   };
   try {
-    await generateWeeklyDigest(createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10');
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/',
+      '2026-08-10', undefined, '2026-08-13',
+    );
     assert.deepEqual(dataStates, Array(5).fill('final'));
+    assert.match(digest, /Finalized-only Search Analytics/i);
+    assert.doesNotMatch(digest, /Preliminary snapshot|numbers may still shift/i);
   } finally {
     restoreFetch();
   }
@@ -899,6 +904,7 @@ test('weekly digest honors explicit recent dates as preliminary snapshots withou
     assert.deepEqual(requestedDataStates, Array(3).fill('all'));
     assert.deepEqual([...new Set(requestStartDates)].length, 1);
     assert.match(digest, /preliminary Search Console data/i);
+    assert.doesNotMatch(digest, /Finalized-only Search Analytics/i);
     assert.match(digest, /12 clicks/i);
     assert.match(digest, /80 impressions/i);
     assert.ok(digest.includes('[**https://example\\.com/page**](https://example.com/page): 3 clicks, 30 impressions'));
@@ -981,6 +987,7 @@ test('finalized weekly digest retains observed page and query rows without aggre
       createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, '2026-08-14',
     );
     assert.match(digest, /no aggregate Search Analytics row/i);
+    assert.match(digest, /Finalized-only Search Analytics/i);
     assert.match(digest, /Selected returned page rows \(not exhaustive\)/);
     assert.match(digest, /example\.com\/guide/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
