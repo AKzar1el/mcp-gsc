@@ -285,6 +285,50 @@ test('weekly digest reserves three preliminary or five finalized upstream reques
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-20', today), 3);
 });
 
+test('weekly digest withholds finalized comparisons when any source explicitly reports incomplete data', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  const scenarios = [
+    { source: 'current:totals', metadata: { firstIncompleteDate: '2026-09-20' }, incomplete: true },
+    { source: 'current:query', metadata: { firstIncompleteDate: '2026-09-14' }, incomplete: true },
+    { source: 'current:page', metadata: { firstIncompleteHour: '2026-09-20T08:00:00-07:00' }, incomplete: true },
+    { source: 'previous:totals', metadata: { firstIncompleteDate: '2026-09-13' }, incomplete: true },
+    { source: 'previous:query', metadata: { firstIncompleteDate: '2026-09-12' }, incomplete: true, empty: true },
+    { source: 'previous:query', metadata: { firstIncompleteDate: '2026-09-14' }, incomplete: false },
+    { source: 'current:totals', metadata: { firstIncompleteDate: '2026-09-21' }, incomplete: false },
+  ];
+  for (const scenario of scenarios) {
+    const { result: report, calls } = await withMockFetch(
+      (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[]; dataState: string };
+        assert.equal(body.dataState, 'final');
+        const previous = body.startDate === '2026-09-07';
+        const dimension = body.dimensions[0];
+        const source = `${previous ? 'previous' : 'current'}:${dimension ?? 'totals'}`;
+        const row = { ...(dimension ? { keys: [dimension === 'page' ? 'https://example.com/' : 'seo'] } : {}),
+          clicks: previous ? 20 : 2, impressions: 100, ctr: previous ? 0.2 : 0.02, position: 5 };
+        return json(200, {
+          rows: source === scenario.source && scenario.empty ? [] : [row],
+          ...(source === scenario.source ? { metadata: scenario.metadata } : {}),
+        });
+      },
+      () => generateWeeklyDigest(
+        { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+        'sc-domain:example.com', '2026-09-20', undefined, '2026-09-24',
+      ),
+    );
+    assert.equal(calls.length, 5, 'freshness checks must not add provider calls');
+    if (scenario.incomplete) {
+      assert.match(report, /explicit incomplete-data boundary/i, scenario.source);
+      assert.match(report, /Available current-week metrics/);
+      assert.match(report, /No week-over-week comparisons/);
+      assert.doesNotMatch(report, /Finalized-only Search Analytics|Quick numbers/);
+    } else {
+      assert.match(report, /Finalized-only Search Analytics/);
+      assert.match(report, /Quick numbers/);
+    }
+  }
+});
+
 test('weekly digest ranks impression-only queries by net growth, not current impressions', async () => {
   const { generateWeeklyDigest } = await import('../src/digest');
   const queryRow = (query: string, impressions: number) => ({

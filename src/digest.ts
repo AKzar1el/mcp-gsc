@@ -268,12 +268,29 @@ export async function generateWeeklyDigest(
   const identifiedQueries = currentQueries.filter((row) => row.query.trim() !== '');
   const identifiedPages = currentPages.filter((row) => row.page.trim() !== '');
 
-  // Fresh totals cannot support finalized week-on-week claims. Show only directly
-  // observed current-week values and clearly mark their provisional nature.
-  if (isPreliminary) {
+  // An explicit provider freshness boundary outweighs the requested final state.
+  // Check each response against its own period, even when it contains no rows.
+  const freshnessSources = [
+    [currentTotalsResponse, dates.currentEnd, 'current aggregate'],
+    [currentQueriesResponse, dates.currentEnd, 'current queries'],
+    [currentPagesResponse, dates.currentEnd, 'current pages'],
+    [prevTotalsResponse, dates.prevEnd, 'previous aggregate'],
+    [prevQueriesResponse, dates.prevEnd, 'previous queries'],
+  ] as const;
+  const incompleteSources = freshnessSources.flatMap(([response, end, label]) => {
+    const boundaries = [response?.metadata?.first_incomplete_date, response?.metadata?.first_incomplete_hour?.slice(0, 10)]
+      .filter((date): date is string => date !== undefined && date <= end)
+      .sort();
+    return boundaries.length ? [`${label}: ${boundaries[0]}`] : [];
+  });
+  const finalityContradicted = !isPreliminary && incompleteSources.length > 0;
+
+  // Fresh or explicitly incomplete sources cannot support finalized week-on-week
+  // claims. Preserve directly returned current-week observations without advice.
+  if (isPreliminary || finalityContradicted) {
     const lines = [
       `# Your weekly site report - ${escapeMarkdownInline(siteDisplayName(siteUrl))}`,
-      `### Preliminary snapshot for ${dates.currentStart} to ${dates.currentEnd}`,
+      `### ${finalityContradicted ? 'Current-week snapshot (finality unverified)' : 'Preliminary snapshot'} for ${dates.currentStart} to ${dates.currentEnd}`,
       '',
       ...searchConsoleReviewLines(siteUrl),
       ...(searchTypeNotice ? [searchTypeNotice, ''] : []),
@@ -281,7 +298,9 @@ export async function generateWeeklyDigest(
       ...(deviceScopeNotice ? [deviceScopeNotice, ''] : []),
       ...(queryScopeNotice ? [queryScopeNotice, ''] : []),
       ...(countryScopeNotice ? [countryScopeNotice, ''] : []),
-      '> **Preliminary Search Console data:** Explicitly requested recent dates may include incomplete metrics. Google may revise these values as reporting finishes.',
+      finalityContradicted
+        ? `> **Search Console finality unverified:** Google returned an explicit incomplete-data boundary despite the finalized-only request (${incompleteSources.join('; ')}). These source periods cannot be treated as finalized.`
+        : '> **Preliminary Search Console data:** Explicitly requested recent dates may include incomplete metrics. Google may revise these values as reporting finishes.',
       '',
     ];
     if (currentTotalsResponse.rows.length === 0) {
@@ -295,7 +314,7 @@ export async function generateWeeklyDigest(
         '## Available current-week metrics',
         `- ${formatNumber(totals.clicks)} clicks`,
         `- ${formatNumber(totals.impressions)} impressions`,
-        `- ${formatCtr(totals)} click-through rate (CTR; preliminary, no week-over-week comparison)`,
+        `- ${formatCtr(totals)} click-through rate (CTR; ${finalityContradicted ? 'finality unverified' : 'preliminary'}, no week-over-week comparison)`,
       );
     }
     // A missing aggregate row is not a zero, but independently returned
@@ -317,7 +336,9 @@ export async function generateWeeklyDigest(
     lines.push(
       '',
       '## Limitations',
-      'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made from these preliminary numbers. Recheck after the week is finalized.',
+      finalityContradicted
+        ? 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made because source finality is unverified. Recheck after both periods are finalized.'
+        : 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made from these preliminary numbers. Recheck after the week is finalized.',
     );
     return lines.join('\n');
   }
