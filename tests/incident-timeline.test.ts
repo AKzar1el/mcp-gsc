@@ -168,6 +168,34 @@ test('first incomplete date/hour metadata is preserved, and incomplete days supp
   assert.equal(result.source.daily_metadata.first_incomplete_date, '2026-09-08');
 });
 
+test('explicit daily incompleteness overrides even a final-data request', () => {
+  const args = input({ include_property_aggregate: true });
+  const dates = planIncidentTimeline(args).dates;
+  const rows = dates.map((day, i) => row(day, i < 5 ? 10 : 1, i < 5 ? 100 : 10, 5));
+  const aggregate = { rows: [{ clicks: 55, impressions: 550, ctr: 0.1 }], responseAggregationType: 'byProperty' };
+  for (const metadata of [
+    { first_incomplete_date: '2026-09-06' },
+    { first_incomplete_hour: '2026-09-06T13:00:00-07:00' },
+    { first_incomplete_date: '2026-09-08', first_incomplete_hour: '2026-09-06T13:00:00-07:00' },
+  ]) {
+    const result = analyze(args, rows, { metadata, dailyAggregation: 'byProperty', aggregate });
+    assert.equal(result.observation.first_incomplete_date, '2026-09-06');
+    assert.equal(result.observation.all_days_reported_and_final, false);
+    assert.equal(result.observation.preliminary_days, 5);
+    assert.equal(result.incident.preliminary_days, 5);
+    assert.equal(result.comparison.status, 'partial_observed');
+    assert.equal(result.comparison.daily_impressions_change_pct, -90);
+    assert.equal(result.change_points.length, 0);
+    assert.equal(result.property_aggregate?.daily_alignment, 'insufficient_daily_evidence');
+  }
+  const later = analyze(args, rows, {
+    metadata: { first_incomplete_date: '2026-09-11' }, dailyAggregation: 'byProperty', aggregate,
+  });
+  assert.equal(later.observation.all_days_reported_and_final, true);
+  assert.equal(later.comparison.status, 'complete_observed');
+  assert.equal(later.property_aggregate?.daily_alignment, 'matching_observed_totals');
+});
+
 test('period CTR is pooled and position is weighted by impressions, never daily arithmetic averages', () => {
   const args = input({ start_date: '2026-09-01', end_date: '2026-09-04' });
   const result = analyze(args, [

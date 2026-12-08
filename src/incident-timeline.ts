@@ -396,7 +396,8 @@ export function buildIncidentTimeline(
   const positionSupported = input.search_type !== 'discover' && input.search_type !== 'googleNews';
   const daily = plan.dates.map((date) => {
     const row = rows.get(date);
-    const preliminary = input.data_state === 'all' && (firstIncomplete === null || date >= firstIncomplete);
+    // Explicit provider evidence takes precedence over the requested state.
+    const preliminary = firstIncomplete !== null ? date >= firstIncomplete : input.data_state === 'all';
     return {
       date,
       state: !row ? 'omitted' as const
@@ -494,7 +495,7 @@ export function buildIncidentTimeline(
       all_days_reported_and_final: completeDaily,
       first_incomplete_date: firstIncomplete,
       first_incomplete_hour: dayMetadata?.first_incomplete_hour ?? null,
-      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness. With data_state=all and no incomplete boundary in the daily response itself, all dates are potentially preliminary; control metadata cannot establish daily finality.',
+      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness. An explicit daily incomplete boundary marks dates at or after it as preliminary regardless of requested data state. With data_state=all and no incomplete boundary in the daily response itself, all dates are potentially preliminary; control metadata cannot establish daily finality.',
     },
     daily,
     baseline,
