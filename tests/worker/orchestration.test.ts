@@ -2792,6 +2792,10 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('dimensions=[]');
       expect(guidance).toContain('filterLists');
       expect(guidance).toContain('text query');
+      expect(guidance).toContain('withhold change classifications and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. Report only'));
+      expect(guidance).toContain('any optional analytics.compare or insights.content_decay response');
+      expect(guidance).toContain('withhold its change conclusions and stop further diagnostic reads');
       const longerWindow = guidance.split('\n').find((line) => line.includes('insights.content_decay'));
       expect(longerWindow).toContain('compare_days=28');
       expect(longerWindow).toContain('end_date=end_date_a');
@@ -2833,6 +2837,9 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('analytics.compare');
       expect(guidance).toContain('DEU');
       expect(guidance).toContain('DESKTOP');
+      expect(guidance).toContain('withhold change classifications and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. Report only'));
+      expect(guidance).toContain('withhold its change conclusions and stop further diagnostic reads');
       const longerWindow = guidance.split('\n').find((line) => line.includes('insights.content_decay'));
       expect(longerWindow).toContain('compare_days=28');
       expect(longerWindow).toContain('page_url');
