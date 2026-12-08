@@ -1061,7 +1061,45 @@ test('finalized weekly digest retains observed page and query rows without aggre
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /guide topic: 3 clicks, 30 impressions/);
     assert.doesNotMatch(digest, /777 impressions/);
+    assert.doesNotMatch(digest, /## Available aggregate metrics/);
     assert.doesNotMatch(digest, /## What changed this week|## What to do this week|\b0 clicks|\b0 impressions/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('finalized weekly digest preserves the one observed aggregate without inventing a comparison', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const observedStart of ['2026-08-04', '2026-07-28']) {
+      let analyticsCalls = 0;
+      const current = observedStart === '2026-08-04';
+      globalThis.fetch = async (_input, init) => {
+        analyticsCalls++;
+        const request = JSON.parse(String(init?.body)) as { dimensions?: string[]; startDate: string };
+        const rows = request.startDate === observedStart && !request.dimensions?.length
+          ? [current
+              ? { clicks: 12, impressions: 80, ctr: 0.15, position: 7.5 }
+              : { clicks: 0, impressions: 0, ctr: 0, position: 0 }]
+          : [];
+        return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
+      };
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, '2026-08-14', '/guide/',
+      );
+      assert.equal(analyticsCalls, 5);
+      assert.match(digest, /Page URL filter/);
+      assert.match(digest, /## Available aggregate metrics \(no comparison\)/);
+      if (current) {
+        assert.match(digest, /Current week \(2026-08-04 to 2026-08-10\): 12 clicks, 80 impressions, CTR 15\.0%, average position 7\.5/);
+        assert.doesNotMatch(digest, /Previous week \(/);
+      } else {
+        assert.match(digest, /Previous week \(2026-07-28 to 2026-08-03\): 0 clicks, 0 impressions, CTR unavailable \(zero recorded impressions\), average position unavailable/);
+        assert.doesNotMatch(digest, /Current week \(/);
+      }
+      assert.match(digest, /comparison and SEO action recommendation are withheld/);
+      assert.doesNotMatch(digest, /## What changed this week|## What to do this week|% vs last week/);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }

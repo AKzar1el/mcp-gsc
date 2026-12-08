@@ -370,6 +370,8 @@ The digest also lists up to three non-operator queries returned this week but ab
 
 Finalized digests also show up to three non-operator queries observed only in the **previous** week's returned sample, ranked by previous impressions. These are follow-up investigation prompts, not proof of lost traffic or ranking declines: missing current rows are not measured zero. The same five bounded requests are reused.
 
+If exactly one finalized week has a returned aggregate row, the digest displays its dated clicks, impressions, CTR and average position without a week-over-week comparison or SEO action recommendation. An absent aggregate remains unknown; a returned zero is a measured zero, and CTR and average position are unavailable when there are no recorded impressions. No additional Google requests are made.
+
 Once connected, ask your assistant things like:
 
 - *"What are my top 20 queries by clicks in the last 28 days?"*

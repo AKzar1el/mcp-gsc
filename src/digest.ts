@@ -337,6 +337,12 @@ export async function generateWeeklyDigest(
       : []),
   ];
   if (missingPeriods.length > 0) {
+    const observedCurrent = currentTotalsResponse.rows[0];
+    const observedRow = observedCurrent ?? prevTotalsResponse.rows[0];
+    const observedTotals = observedRow ? totalsFromRow(observedRow) : undefined;
+    const observedPeriod = observedCurrent
+      ? `Current week (${dates.currentStart} to ${dates.currentEnd})`
+      : `Previous week (${dates.prevStart} to ${dates.prevEnd})`;
     const previousObservedQueries = rowsToQueries(prevQueriesResponse.rows)
       .filter((row) => row.query.trim() !== '' && !isOperatorQuery(row.query) && row.impressions > 0)
       .sort((a, b) => b.impressions - a.impressions || a.query.localeCompare(b.query))
@@ -357,6 +363,12 @@ export async function generateWeeklyDigest(
       `Google Search Console returned no aggregate Search Analytics row for ${missingPeriods.join(' and ')}.`,
       'An empty API response does not establish a measured zero for clicks or impressions. It may reflect no search activity or data that has not yet been processed.',
       'A week-over-week comparison and SEO action recommendation are withheld rather than treating absent rows as confirmed traffic loss.',
+      // The available period is still measured evidence, even when its counts are zero.
+      ...(observedTotals ? [
+        '',
+        '## Available aggregate metrics (no comparison)',
+        `- ${observedPeriod}: ${formatNumber(observedTotals.clicks)} clicks, ${formatNumber(observedTotals.impressions)} impressions, CTR ${formatCtr(observedTotals)}, average position ${observedTotals.position === null ? 'unavailable' : formatPosition(observedTotals.position)}.`,
+      ] : []),
       // The aggregate can be absent even when dimensioned rows are available.
       // Preserve only directly returned current-period observations, not inferred totals.
       ...(identifiedPages.length > 0 ? [
