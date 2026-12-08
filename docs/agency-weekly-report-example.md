@@ -24,10 +24,13 @@ search_type: web
    missing access, unsupported property identifiers, or an OAuth reconnect error.
 3. Call reports.weekly_digest once for that exact site_url and web surface, without
    narrowing country, device, page or query scope. Use its default latest usually
-   finalized week. Do not claim it is finalized if the response indicates preliminary
-   data; Search Console dates use Pacific Time and recent data can lag.
+   finalized week. If the digest reports a preliminary snapshot or unverified
+   finality, report only observed current-week metrics and returned rows, omit
+   comparisons, movers and SEO recommendations, and stop before additional reads.
+   Search Console dates use Pacific Time and recent data can lag.
 4. Draft a short brief: exact property and dates, click/impression/CTR observations,
-   top returned page/query movements, up to two evidence-backed next read-only checks,
+   top returned page/query movements and up to two evidence-backed next read-only checks
+   only when supported by finalized evidence,
    and what the returned data cannot establish. Distinguish missing rows from measured
    zeros; never infer deindexing, ranking causation, or exhaustive query coverage.
 5. Show the brief to me for review. Do not email, share, publish, alter content,
@@ -37,7 +40,7 @@ If the digest is unavailable or the account is disconnected, explain the exact
 blocker rather than inventing a report or switching properties.
 ```
 
-This workflow uses `sites.list` for property confirmation and `reports.weekly_digest` for the report. The digest makes its existing bounded Search Analytics reads (normally five for finalized reporting), subject to shared quotas and permitted retries. Request `analytics.query` with `dimensions: []`, `data_state: "final"`, the **same** `site_url`, `search_type` and seven-day dates only if an additional independent aggregate cross-check is worth another charged read. A query with dimensions is not a substitute for a property-level aggregate total.
+This workflow uses `sites.list` for property confirmation and `reports.weekly_digest` for the report. The digest makes its existing bounded Search Analytics reads (normally five for finalized reporting), subject to shared quotas and permitted retries. For a finalized digest, request `analytics.query` with `dimensions: []`, `data_state: "final"`, the **same** `site_url`, `search_type` and seven-day dates only if an additional independent aggregate cross-check is worth another charged read. Check `preliminary_data_possible` on the follow-up itself; if true, label it provisional, withhold movement conclusions based on it and stop further diagnostic reads. A query with dimensions is not a substitute for a property-level aggregate total.
 
 For a specific market or device, pass identical `country`/`device` or bounded `countries`/`devices` scopes to the digest and any justified follow-up; do not silently narrow the segment. Combined lists describe one selected segment, not separate countries or devices. Search Console can omit rows and the most recent two to three days may not be settled. The final brief is a **draft for human review**, not proof of SEO recovery, customer approval, or a commercial result.
 

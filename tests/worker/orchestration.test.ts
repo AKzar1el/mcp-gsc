@@ -2058,6 +2058,9 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('DEU');
       expect(guidance).toContain('MOBILE');
       expect(guidance).toContain('not a complete');
+      expect(guidance).toContain('withhold change classifications and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. Compare only'));
+      expect(guidance).toContain('If the optional drilldown reports preliminary_data_possible=true');
       expect(guidance).toContain('Never call indexing.request');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
@@ -2475,6 +2478,10 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('analytics.compare');
       expect(guidance).toContain('not property-wide');
       expect(guidance).toContain('not zero traffic');
+      expect(guidance).toContain('Current-week snapshot (finality unverified)');
+      expect(guidance).toContain('stop before optional follow-up reads');
+      expect(guidance.indexOf('Current-week snapshot (finality unverified)')).toBeLessThan(guidance.indexOf('3. Report only'));
+      expect(guidance).toContain('inspect preliminary_data_possible in every analytics response');
       expect(guidance).toContain('Never email');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
