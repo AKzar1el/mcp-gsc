@@ -31,10 +31,11 @@ function report(sources: ShiftAnalysisInput[], options: {
   earlier?: { start: string; end: string };
   later?: { start: string; end: string };
   limit?: number;
+  dataState?: 'final' | 'all';
 } = {}) {
   return buildShiftReport({
     siteUrl: 'sc-domain:example.test',
-    searchType: 'web', dataState: 'final', filters: {},
+    searchType: 'web', dataState: options.dataState ?? 'final', filters: {},
     windows: {
       earlier: options.earlier ?? { start: '2026-10-01', end: '2026-10-03' },
       later: options.later ?? { start: '2026-10-04', end: '2026-10-06' },
@@ -344,10 +345,20 @@ test('explicit incomplete boundaries survive paginated shift reads and override 
     };
     const result = report([query, emptyPageSource]);
     assert.equal(result.preliminary_data_possible, true);
+    assert.equal(result.analyses[0].preliminary_data_possible, true);
+    assert.equal(result.analyses[1].preliminary_data_possible, false);
+    assert.match(result.evidence_boundary, /flagged analyses as provisional/);
     assert.equal(result.analyses[0].source.later.first_incomplete_date, '2026-10-05');
     assert.equal(result.analyses[0].source.earlier.first_incomplete_date, null);
     const outside = { ...query, later: { ...later, first_incomplete_date: '2026-10-07' } };
-    assert.equal(report([outside, emptyPageSource]).preliminary_data_possible, false);
+    const finalized = report([outside, emptyPageSource]);
+    assert.equal(finalized.preliminary_data_possible, false);
+    assert.ok(finalized.analyses.every((analysis) => !analysis.preliminary_data_possible));
+    assert.doesNotMatch(finalized.evidence_boundary, /flagged analyses as provisional/);
+    const all = report([outside, emptyPageSource], { dataState: 'all' });
+    assert.equal(all.preliminary_data_possible, true);
+    assert.ok(all.analyses.every((analysis) => analysis.preliminary_data_possible));
+    assert.deepEqual(all.analyses[0].matched_sample_totals, finalized.analyses[0].matched_sample_totals);
   } finally {
     globalThis.fetch = originalFetch;
   }

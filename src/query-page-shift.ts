@@ -107,6 +107,7 @@ export const QUERY_PAGE_SHIFT_OUTPUT_SCHEMA = {
   }),
   analyses: z.array(z.object({
     dimension: z.enum(['query', 'page', 'query_page']),
+    preliminary_data_possible: z.boolean().describe('True if either period of this specific dimension may contain preliminary data; do not treat its movements as settled.'),
     source: z.object({ earlier: SOURCE_SCHEMA, later: SOURCE_SCHEMA }),
     observed_keys: z.object({
       earlier: z.number().int(), later: z.number().int(), common: z.number().int(),
@@ -420,15 +421,16 @@ export function buildShiftReport(input: {
     input.sources.some((source, index) => source.dimension !== expected[index])) {
     throw new Error('Shift source dimensions must be ordered query, page, then optional query_page.');
   }
-  const analyses = input.sources.map((source) => summarizeOne(
-    source, periods.earlierDays, periods.laterDays,
-    input.resultLimit, input.minImpressionsPerPeriod,
-  ));
   const intersectsIncomplete = (source: ShiftSource, end: string) =>
     source.first_incomplete_date !== null && source.first_incomplete_date <= end;
-  const preliminaryPossible = input.dataState === 'all' || input.sources.some((source) =>
-    intersectsIncomplete(source.earlier, input.windows.earlier.end) ||
-    intersectsIncomplete(source.later, input.windows.later.end));
+  const analyses = input.sources.map((source) => ({
+    ...summarizeOne(source, periods.earlierDays, periods.laterDays,
+      input.resultLimit, input.minImpressionsPerPeriod),
+    preliminary_data_possible: input.dataState === 'all' ||
+      intersectsIncomplete(source.earlier, input.windows.earlier.end) ||
+      intersectsIncomplete(source.later, input.windows.later.end),
+  }));
+  const preliminaryPossible = analyses.some((analysis) => analysis.preliminary_data_possible);
   const result = {
     site_url: input.siteUrl, search_type: input.searchType,
     data_state: input.dataState, preliminary_data_possible: preliminaryPossible,
@@ -457,7 +459,8 @@ export function buildShiftReport(input: {
     },
     analyses,
     output_byte_limit_reached: false,
-    evidence_boundary: 'Measured changes use only exact, nonblank dimension tuples observed in both bounded Search Analytics periods; blank identifiers are excluded as malformed, and omitted or ambiguous keys are never imputed as zero. CTR changes require positive impressions in both periods and are null otherwise. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
+    evidence_boundary: 'Measured changes use only exact, nonblank dimension tuples observed in both bounded Search Analytics periods; blank identifiers are excluded as malformed, and omitted or ambiguous keys are never imputed as zero. CTR changes require positive impressions in both periods and are null otherwise. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.'
+      + (preliminaryPossible ? ' Preliminary data is possible: treat movements and rankings in flagged analyses as provisional, withhold settled conclusions or recommendations from them, and keep independently finalized observations separate.' : ''),
     hypotheses: [
       'Worsening average position on matched returned keys could contribute to lower visibility; it is not proof of ranking causation or a live rank.',
       'Differences in earlier-only/later-only returned keys indicate changed observed sample composition, not verified appearances, disappearances or deindexing.',

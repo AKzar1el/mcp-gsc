@@ -364,7 +364,7 @@ The response separates exact matched tuples, earlier-only and later-only observe
 
 In matched examples, `change.ctr` is `null` if either period has zero impressions, even when `min_impressions_per_period=0`. Actual click and impression changes are still reported.
 
-Each source reports `first_incomplete_date`, the earliest explicit incomplete date (or date of an incomplete hour) returned across its provider pages, including empty pages. `preliminary_data_possible` is true for `data_state: "all"` or if an explicit boundary intersects either source period, even when finalized data was requested. This is a freshness warning, not a change to the observed sample metrics.
+Each source reports `first_incomplete_date`, the earliest explicit incomplete date (or date of an incomplete hour) returned across its provider pages, including empty pages. Each analysis reports its own `preliminary_data_possible` flag, true for `data_state: "all"` or if an explicit boundary intersects either of its source periods, even when finalized data was requested. The report-level flag is true if any analysis is flagged. Keep independently finalized observations separate and treat flagged movements and rankings as provisional; the warning does not change the observed sample metrics.
 
 Rows with an empty or whitespace-only query or page identifier count toward raw source-row availability, but are excluded as malformed from matched totals, overlap, decline rankings and one-period-only samples. Nonblank dimension keys retain their exact spelling.
 
