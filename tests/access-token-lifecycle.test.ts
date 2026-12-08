@@ -1308,6 +1308,48 @@ test('weekly digest prioritizes material aggregate losses over isolated gains', 
   }
 });
 
+test('weekly digest describes material changes as scoped when filters or a non-Web surface are selected', async () => {
+  for (const [pageContains, searchType] of [['/de/', 'web'], [undefined, 'image']] as const) {
+    const restoreFetch = installDigestAnalyticsMock([], {
+      currentTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 6 },
+      previousTotals: { clicks: 100, impressions: 1000, ctr: 0.1, position: 12 },
+      currentPageRows: [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+        undefined, '2026-08-15', pageContains, searchType,
+      );
+      assert.match(digest, /### Selected-scope changes/);
+      assert.match(digest, /The selected scope recorded fewer search impressions this week \(-90%\)/);
+      assert.doesNotMatch(digest, /### Site-level changes|Your overall numbers|Your site recorded fewer search impressions/);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
+test('weekly digest keeps a zero-click recommendation within its selected URL scope', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['seo tools'], clicks: 0, impressions: 100, ctr: 0, position: 8 },
+  ], {
+    currentTotals: { clicks: 0, impressions: 100, ctr: 0, position: 8 },
+    previousTotals: { clicks: 2, impressions: 100, ctr: 0.02, position: 8 },
+    currentPageRows: [],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      undefined, '2026-08-15', '/de/',
+    );
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(action, /The selected scope recorded search impressions but no clicks/);
+    assert.doesNotMatch(action, /Your site recorded search impressions but no clicks/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest does not claim an average-position change when either aggregate omits position', async () => {
   const stableMetrics = { clicks: 10, impressions: 100, ctr: 0.1 };
   for (const missingPeriod of ['current', 'previous'] as const) {

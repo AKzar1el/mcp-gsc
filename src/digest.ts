@@ -639,7 +639,9 @@ function pickActionAndBuild(
     return {
       key: 'ctr_zero',
       item: {
-        headline: 'Your site recorded search impressions but no clicks',
+        headline: scope.filtered
+          ? 'The selected scope recorded search impressions but no clicks'
+          : 'Your site recorded search impressions but no clicks',
         why: `Search Console recorded ${formatNumber(currentTotals.impressions)} impressions and zero clicks for this period. Impressions are search-result appearances, not unique people, and this aggregate alone does not show whether the cause is average position, search intent, SERP features, or snippet presentation.`,
         how: `1. In Search Console's Performance report, keep this same date range and filter to '${escapeMarkdownInline(topRealQuery.query)}'.\n2. Review the matching page rows, CTR, and average position, then compare them with the previous period.\n3. Change the title or meta description only if that query/page evidence suggests the snippet mismatches intent. A manual Google search can differ by location, device, and personalization, so do not treat it as authoritative reproduction.`,
       },
@@ -749,6 +751,7 @@ function renderMarkdown(data: {
 }): string {
   const { siteUrl, searchTypeNotice, pageScopeNotice, deviceScopeNotice, queryScopeNotice, countryScopeNotice, dates, currentTotals, prevTotals, movers, observedQueryOverlap, currentOnlyQueries, previousOnlyQueries, currentQueries, currentPages, action } = data;
   const siteName = siteDisplayName(siteUrl);
+  const scoped = Boolean(searchTypeNotice || pageScopeNotice || deviceScopeNotice || queryScopeNotice || countryScopeNotice);
   const lines: string[] = [];
 
   lines.push(`# Your weekly site report — ${escapeMarkdownInline(siteName)}`);
@@ -814,10 +817,10 @@ function renderMarkdown(data: {
     (sitePositionDelta !== null && Math.abs(sitePositionDelta) >= 3);
 
   if (siteHadBigMove) {
-    lines.push('### Site-level changes');
+    lines.push(scoped ? '### Selected-scope changes' : '### Site-level changes');
     lines.push('');
     lines.push(
-      `Your overall numbers moved this week, but the available query rows do not establish which queries drove the change. ${describeSiteLevelMove(siteImpressionsChangePct, siteClicksChangePct, sitePositionDelta)}`,
+      `${scoped ? 'Aggregate numbers for the selected scope' : 'Your overall numbers'} moved this week, but the available query rows do not establish which queries drove the change. ${describeSiteLevelMove(siteImpressionsChangePct, siteClicksChangePct, sitePositionDelta, scoped)}`,
     );
     lines.push('');
   }
@@ -1087,7 +1090,10 @@ function describeSiteLevelMove(
   impressionsChangePct: number | null,
   clicksChangePct: number | null,
   positionDelta: number | null,
+  scoped: boolean,
 ): string {
+  const subject = scoped ? 'The selected scope' : 'Your site';
+  const metricPrefix = scoped ? 'The selected scope\'s' : 'Your';
   const candidates: Array<{
     metric: 'impressions' | 'position' | 'clicks';
     ratio: number;
@@ -1131,19 +1137,19 @@ function describeSiteLevelMove(
 
   if (winner.metric === 'impressions') {
     if (impressionsChangePct === null) {
-      return 'Your site recorded search impressions this week after the previous period recorded none. A percentage change is unavailable from a zero baseline; inspect Queries and Pages to see where the new visibility appeared.';
+      return `${subject} recorded search impressions this week after the previous period recorded none. A percentage change is unavailable from a zero baseline; inspect Queries and Pages to see where the new visibility appeared.`;
     }
     if (impressionsChangePct >= 25) {
-      return `Your site recorded many more search impressions this week (+${impressionsChangePct.toFixed(0)}%). The aggregate does not identify which queries drove this change; inspect Query and Page rows in Search Console.`;
+      return `${subject} recorded many more search impressions this week (+${impressionsChangePct.toFixed(0)}%). The aggregate does not identify which queries drove this change; inspect Query and Page rows in Search Console.`;
     }
-    return `Your site recorded fewer search impressions this week (${impressionsChangePct.toFixed(0)}%). The aggregate does not identify which queries drove this change; inspect Query and Page rows in Search Console.`;
+    return `${subject} recorded fewer search impressions this week (${impressionsChangePct.toFixed(0)}%). The aggregate does not identify which queries drove this change; inspect Query and Page rows in Search Console.`;
   }
 
   if (winner.metric === 'position' && positionDelta !== null) {
     if (positionDelta >= 3) {
-      return `Your average Search Console position worsened by ${positionDelta.toFixed(1)} this week. This aggregate can move because of changes in the mix of queries, pages, devices, countries, or result types, so inspect those dimensions before assigning a cause.`;
+      return `${metricPrefix} average Search Console position worsened by ${positionDelta.toFixed(1)} this week. This aggregate can move because of changes in the mix of queries, pages, devices, countries, or result types, so inspect those dimensions before assigning a cause.`;
     }
-    return `Your average Search Console position improved by ${Math.abs(positionDelta).toFixed(1)} this week. Treat this as a trend signal rather than proof of a specific cause, and inspect the query/page rows that contributed most to the change.`;
+    return `${metricPrefix} average Search Console position improved by ${Math.abs(positionDelta).toFixed(1)} this week. Treat this as a trend signal rather than proof of a specific cause, and inspect the query/page rows that contributed most to the change.`;
   }
 
   if (clicksChangePct === null) {
@@ -1151,13 +1157,13 @@ function describeSiteLevelMove(
       impressionsChangePct === null
         ? 'impressions also started from a zero baseline'
         : `impressions moved ${impressionsChangePct >= 0 ? '+' : ''}${impressionsChangePct.toFixed(0)}%`;
-    return `Your site recorded clicks this week after the previous period recorded none; a click percentage change is unavailable from a zero baseline (${impressionsContext}). Review query/page CTR and average position before assigning a cause.`;
+    return `${subject} recorded clicks this week after the previous period recorded none; a click percentage change is unavailable from a zero baseline (${impressionsContext}). Review query/page CTR and average position before assigning a cause.`;
   }
   if (impressionsChangePct === null) {
-    return `Your clicks changed sharply this week (${clicksChangePct >= 0 ? '+' : ''}${clicksChangePct.toFixed(0)}%), while impressions started from a zero baseline so an impression percentage change is unavailable. Review query/page CTR and average position before assigning a cause.`;
+    return `${metricPrefix} clicks changed sharply this week (${clicksChangePct >= 0 ? '+' : ''}${clicksChangePct.toFixed(0)}%), while impressions started from a zero baseline so an impression percentage change is unavailable. Review query/page CTR and average position before assigning a cause.`;
   }
   const clicksSign = clicksChangePct >= 0 ? '+' : '';
   const impressionsSign =
     impressionsChangePct >= 0 ? '+' : '';
-  return `Your clicks changed sharply this week (clicks ${clicksSign}${clicksChangePct.toFixed(0)}%, while impressions moved ${impressionsSign}${impressionsChangePct.toFixed(0)}%). Review CTR and average position by query and page before forming hypotheses about snippets, ranking, search intent, demand, or SERP features.`;
+  return `${metricPrefix} clicks changed sharply this week (clicks ${clicksSign}${clicksChangePct.toFixed(0)}%, while impressions moved ${impressionsSign}${impressionsChangePct.toFixed(0)}%). Review CTR and average position by query and page before forming hypotheses about snippets, ranking, search intent, demand, or SERP features.`;
 }
