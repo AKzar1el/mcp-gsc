@@ -283,17 +283,37 @@ function isAbortError(error: unknown): boolean {
     'name' in error && error.name === 'AbortError';
 }
 
+class GoogleReadQuotaRetryDeniedError extends Error {}
+
 async function fetchGoogleRead(
   url: string,
   init?: RequestInit,
   beforeRetry?: () => Promise<void>,
 ): Promise<Response> {
   let lastNetworkError: unknown;
+  let retryFollowsProviderQuota = false;
 
   for (let attempt = 1; attempt <= GOOGLE_READ_MAX_ATTEMPTS; attempt += 1) {
     // The caller must reserve quota before a second or later upstream attempt.
     // Keep this outside the fetch catch so a denied reservation is never retried.
-    if (attempt > 1) await beforeRetry?.();
+    if (attempt > 1) {
+      try {
+        await beforeRetry?.();
+      } catch (error) {
+        // A denied retry must not hide an immediately preceding provider quota
+        // response from batch callers. Ordinary transient failures stay scoped.
+        if (retryFollowsProviderQuota && !isAbortError(error) &&
+            !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
+          const message = error instanceof Error ? error.message : 'Google read retry reservation failed.';
+          throw new GoogleReadQuotaRetryDeniedError(
+            `${message} Google reported a quota or rate-limit error before the retry was denied.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    }
+    retryFollowsProviderQuota = false;
     try {
       const providerResponse = await fetch(url, init);
       const { response, retryable } = await classifyGoogleReadResponse(providerResponse);
@@ -303,6 +323,8 @@ async function fetchGoogleRead(
 
       const delayMs = googleReadRetryDelayMs(response, attempt);
       if (delayMs === null) return response;
+      // Only quota/rate-limit HTTP 403 responses reach the retry branch.
+      retryFollowsProviderQuota = response.status === 429 || response.status === 403;
       try {
         await response.body?.cancel();
       } catch {
@@ -1159,7 +1181,8 @@ export async function inspectUrlsSequentially(
             (reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason) ||
               reason === 'quotaExceeded' || reason === 'QUOTA_EXCEEDED' || reason === 'RATE_LIMIT_EXCEEDED',
           ));
-      if (/^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
+      if (error instanceof GoogleReadQuotaRetryDeniedError ||
+          /^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
         quotaExhausted = true;
       }
     }

@@ -1655,6 +1655,40 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  { status: 429, body: 'rate limited', stops: true },
+  { status: 403, body: JSON.stringify({ error: { errors: [{ reason: 'userRateLimitExceeded' }] } }), stops: true },
+  { status: 503, body: 'unavailable', stops: false },
+]) {
+  test(`inspectUrlsSequentially: retains HTTP ${scenario.status} evidence when a retry reservation is denied`, async () => {
+    const urls = ['https://example.com/first', 'https://example.com/second'];
+    let reservations = 0;
+    const { result, calls } = await withMockFetch(
+      (_url, init) => {
+        const inspected = JSON.parse(String(init?.body)).inspectionUrl as string;
+        return inspected === urls[0]
+          ? new Response(scenario.body, { status: scenario.status, headers: { 'retry-after': '0' } })
+          : json(200, { inspectionResult: { inspected } });
+      },
+      () => inspectUrlsSequentially('at', 'https://example.com/', urls, undefined, async () => {
+        reservations += 1;
+        throw new Error('URL Inspection retry budget exhausted.');
+      }),
+    );
+    assert.equal(reservations, 1);
+    assert.equal(calls.length, scenario.stops ? 1 : 2);
+    assert.deepEqual(result.map((entry) => entry.inspectionUrl), urls);
+    assert.match(result[0]?.error ?? '', /URL Inspection retry budget exhausted/);
+    if (scenario.stops) {
+      assert.match(result[0]?.error ?? '', /Google reported a quota or rate-limit error/);
+      assert.match(result[1]?.error ?? '', /Not inspected because Google URL Inspection reported a quota/);
+      assert.equal(result[1]?.inspectionResult, undefined);
+    } else {
+      assert.deepEqual(result[1]?.inspectionResult, { inspected: urls[1] });
+    }
+  });
+}
+
 test('summarizeUrlInspectionIndexStatus: exposes provider index-state evidence without changing the raw result', () => {
   const inspectionResult = {
     indexStatusResult: {

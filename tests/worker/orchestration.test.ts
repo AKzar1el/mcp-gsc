@@ -4440,6 +4440,57 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('stops a batch when Google rate-limits an inspection and the retry budget is exhausted', async () => {
+    let reservations = 0;
+    const take = vi.fn(async () => (
+      ++reservations === 1 ? { allowed: true } : { allowed: false, retry_after_ms: 5_000 }
+    ));
+    const limiter = {
+      idFromName: (name: string) => name,
+      get: () => ({ take }),
+    };
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: limiter } as unknown as Env,
+      { google_id: 'inspection-batch-quota-user', email: 'inspection-batch-quota@example.test' },
+      { getAccessToken: async () => 'test-access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['urls.inspect_many'].handler;
+    const originalFetch = globalThis.fetch;
+    let providerCalls = 0;
+
+    try {
+      globalThis.fetch = async () => {
+        providerCalls += 1;
+        return new Response('rate limited', { status: 429, headers: { 'retry-after': '0' } });
+      };
+      const result = await handler({
+        site_url: 'sc-domain:example.com',
+        inspection_urls: ['https://example.com/a', 'https://example.com/b'],
+      }) as {
+        structuredContent: {
+          requested_count: number;
+          succeeded_count: number;
+          failed_count: number;
+          results: Array<{ error?: string }>;
+        };
+      };
+      expect(result.structuredContent.requested_count).toBe(2);
+      expect(result.structuredContent.succeeded_count).toBe(0);
+      expect(result.structuredContent.failed_count).toBe(2);
+      expect(result.structuredContent.results[0]?.error).toContain('URL Inspection retry budget exhausted');
+      expect(result.structuredContent.results[0]?.error).toContain('Google reported a quota or rate-limit error');
+      expect(result.structuredContent.results[1]?.error).toContain('Not inspected because Google URL Inspection reported a quota');
+      expect(providerCalls).toBe(1);
+      expect(take).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('bounds oversized single URL Inspection results without losing indexed state', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const limiter = {
