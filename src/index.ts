@@ -21,6 +21,8 @@ import {
   querySearchAnalytics,
   querySearchAnalyticsPaginated,
   assertComparableSearchAnalyticsAggregation,
+  earliestIncompleteAnalyticsDate,
+  preliminaryAnalyticsDataPossible,
   compareExactSearchAnalyticsKeys,
   hasIdentifiedSearchAnalyticsKey,
   searchAnalyticsDimensionIdentity,
@@ -471,7 +473,7 @@ const SEARCH_ANALYTICS_OUTPUT_SCHEMA = {
     'The Search Analytics dataState requested from Google for this response.',
   ),
   preliminary_data_possible: z.boolean().describe(
-    'True when the requested data state can include fresh data that is still being collected and processed. This does not assert that every returned row is incomplete.',
+    'True when the requested data state can include fresh data or an explicit provider incomplete boundary intersects the requested period. This does not assert that every returned row is incomplete.',
   ),
   position_supported: z.boolean().describe(
     'Whether average position is supported for the selected Search Analytics search type. False for Google Discover and Google News.',
@@ -549,6 +551,7 @@ const SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA = z.object({
   rows_fetched: z.number().int().nonnegative(),
   pages_fetched: z.number().int().positive(),
   local_limit_reached: z.boolean(),
+  first_incomplete_date: z.string().optional().describe('Earliest explicit incomplete date or calendar date of an incomplete hour across fetched provider pages, including empty probes.'),
   response_aggregation_type: z.enum(['byPage', 'byProperty', 'byNewsShowcasePanel']).optional().describe(
     'Concrete aggregation observed on a nonempty provider page, when available. Not proof that every page reported its aggregation.',
   ),
@@ -609,7 +612,7 @@ const QUICK_WIN_OUTPUT_SCHEMA = {
   end_date: SEARCH_CONSOLE_DATE_SCHEMA.describe(searchConsoleDateDescription('Inclusive last date of the Search Analytics opportunity window.')),
   search_type: z.enum(['web', 'image', 'video', 'news']).describe('The selected Search Console search surface; web by default. Not a cross-surface total.'),
   data_state: z.enum(['all', 'final']).describe('Effective Search Analytics state. Omitted input uses finalized-only data.'),
-  preliminary_data_possible: z.boolean().describe('True when Google may include fresh preliminary metrics that can change.'),
+  preliminary_data_possible: z.boolean().describe('True for all-data requests or when an explicit provider incomplete boundary intersects the requested period.'),
   max_ctr: z.number().min(0).max(1).nullable().describe('Optional inclusive CTR ceiling as a fraction (0.02 means 2%), or null when unfiltered. Applied to returned rows, not a Google-side filter.'),
   note: z.string(),
   page_url: z.string().nullable().describe('Exact page URL selected with a Google-side case-sensitive page equals filter, or null when omitted.'),
@@ -650,7 +653,7 @@ const PAGE_QUERIES_OUTPUT_SCHEMA = {
   search_type: z.enum(['web', 'image', 'video', 'news']).describe('Google Search surface used for the returned page queries.'),
   page: z.string(),
   data_state: z.enum(['all', 'final']).describe('Effective Search Analytics data state; omitted input uses final.'),
-  preliminary_data_possible: z.boolean().describe('True for all, when fresh rows can still change.'),
+  preliminary_data_possible: z.boolean().describe('True for all-data requests or when an explicit provider incomplete boundary intersects the requested period.'),
   query_contains: z.string().nullable().describe('Optional query topic substring filtered at Google before Search Analytics pagination, or null for no topic filter.'),
   country: z.string().nullable().describe('ISO alpha-3 searcher country filtered at Google, or null when unfiltered; not a page language.'),
   device: z.enum(['desktop', 'mobile', 'tablet']).nullable().describe('Searcher device filtered at Google, or null for all devices.'),
@@ -675,7 +678,7 @@ const QUERY_PAGES_OUTPUT_SCHEMA = {
   search_type: z.enum(['web', 'image', 'video', 'news']).describe('Google Search surface used for the returned query pages.'),
   query: z.string(),
   data_state: z.enum(['all', 'final']).describe('Effective Search Analytics data state; omitted input uses final.'),
-  preliminary_data_possible: z.boolean().describe('True for all, when fresh rows can still change.'),
+  preliminary_data_possible: z.boolean().describe('True for all-data requests or when an explicit provider incomplete boundary intersects the requested period.'),
   page_contains: z.string().nullable().describe('Optional URL substring filtered at Google before Search Analytics pagination, or null for no page filter.'),
   country: z.string().nullable().describe('ISO alpha-3 searcher country filtered at Google, or null when unfiltered; not a page language.'),
   device: z.enum(['desktop', 'mobile', 'tablet']).nullable().describe('Searcher device filtered at Google, or null for all devices.'),
@@ -699,7 +702,7 @@ const CANNIBALIZATION_OUTPUT_SCHEMA = {
   end_date: SEARCH_CONSOLE_DATE_SCHEMA.describe(searchConsoleDateDescription('Inclusive last date of the observed query/page overlap window.')),
   search_type: z.enum(['web', 'image', 'video', 'news']).describe('Selected Google Search surface; totals/shares describe only observed query/page rows on this surface.'),
   data_state: z.enum(['all', 'final']).describe('Effective Search Analytics freshness: all may include preliminary rows, final is finalized-only.'),
-  preliminary_data_possible: z.boolean().describe('True when preliminary query/page metrics and observed impression shares may still change.'),
+  preliminary_data_possible: z.boolean().describe('True for all-data requests or when an explicit provider incomplete boundary intersects the requested period.'),
   page_contains: z.string().nullable().describe('Page URL substring passed to Google for the Search Analytics page filter, or null for no page filter.'),
   query_contains: z.string().nullable().describe('Query substring passed to Google for the Search Analytics query filter, or null for no query filter.'),
   query: z.string().nullable().describe('Exact case-sensitive query passed to Google, or null when not requested.'),
@@ -925,7 +928,7 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
     'The Search Analytics dataState applied identically to both comparison periods.',
   ),
   preliminary_data_possible: z.boolean().describe(
-    'True when data_state=all, because recent Search Analytics rows can still be incomplete and subject to change.',
+    'True for all-data requests or when an explicit provider incomplete boundary intersects either comparison period.',
   ),
   comparisons: z.array(
     z.object({
@@ -1079,6 +1082,7 @@ function paginationMetadata(result: PaginatedSearchAnalyticsResult) {
     rows_fetched: result.rows.length,
     pages_fetched: result.pagesFetched,
     local_limit_reached: result.localLimitReached,
+    ...(result.firstIncompleteDate === undefined ? {} : { first_incomplete_date: result.firstIncompleteDate }),
     ...(mode === 'byPage' || mode === 'byProperty' || mode === 'byNewsShowcasePanel'
       ? { response_aggregation_type: mode }
       : {}),
@@ -3181,7 +3185,7 @@ class GscMcpRuntime {
           dimensions,
           search_type,
           data_state,
-          preliminary_data_possible: data_state !== 'final',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date, earliestIncompleteAnalyticsDate(response.metadata)),
           position_supported:
             search_type !== 'discover' && search_type !== 'googleNews',
           ...(search_type === 'discover' || search_type === 'googleNews'
@@ -3387,7 +3391,7 @@ class GscMcpRuntime {
           search_type,
           page: page_url,
           data_state: data_state ?? 'final',
-          preliminary_data_possible: data_state === 'all',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate),
           query_contains: query_contains ?? null,
           country: country?.toUpperCase() ?? null,
           device: device ?? null,
@@ -3511,7 +3515,7 @@ class GscMcpRuntime {
           search_type,
           query,
           data_state: data_state ?? 'final',
-          preliminary_data_possible: data_state === 'all',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate),
           page_contains: page_contains ?? null,
           country: country?.toUpperCase() ?? null,
           device: device ?? null,
@@ -3741,9 +3745,9 @@ class GscMcpRuntime {
           end_date,
           search_type,
           data_state: data_state ?? 'final',
-          preliminary_data_possible: data_state === 'all',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate),
           max_ctr: max_ctr ?? null,
-          note: 'Candidates are observed query/page rows from the selected search surface, selected by Search Console average position; not proof of a stable or current rank or cross-surface opportunity.' + (max_ctr !== undefined ? ' CTR at or below the requested fractional ceiling is selected from returned rows only; low CTR does not prove an SEO problem.' : ' CTR is reported for context and does not affect eligibility.') + (data_state === 'all' ? ' Preliminary Search Console metrics may change as Google finalizes data.' : ''),
+          note: 'Candidates are observed query/page rows from the selected search surface, selected by Search Console average position; not proof of a stable or current rank or cross-surface opportunity.' + (max_ctr !== undefined ? ' CTR at or below the requested fractional ceiling is selected from returned rows only; low CTR does not prove an SEO problem.' : ' CTR is reported for context and does not affect eligibility.') + (preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate) ? ' Preliminary Search Console metrics may change as Google finalizes data.' : ''),
           page_url: page_url ?? null,
           page_contains: page_contains ?? null,
           query_contains: query_contains ?? null,
@@ -3868,7 +3872,7 @@ class GscMcpRuntime {
           end_date,
           search_type,
           data_state: data_state ?? 'final',
-          preliminary_data_possible: data_state === 'all',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate),
           page_contains: page_contains ?? null,
           query_contains: query_contains ?? null,
           query: query ?? null,
@@ -3880,7 +3884,7 @@ class GscMcpRuntime {
             ? 'Candidates and observed impression shares are restricted to Google-filtered query/page rows by URL section, query topic, searcher country and/or device, not property-wide or all-device totals; searcher country is not page language. A page filter restricts which competing URLs are included. Missing Search Analytics rows are not zero.'
             : 'Candidates and observed impression shares use returned query/page rows, not true query-level property totals; missing rows are not zero.')
             + (countries || devices ? ' Selected country/device lists are ORed within each dimension and ANDed across dimensions at Google; this is one combined segment, not independent country/device attribution.' : '')
-            + (data_state === 'all' ? ' Preliminary Search Console query/page metrics and impression shares may change as data finalizes.' : '')
+            + (preliminaryAnalyticsDataPossible(data_state, end_date, source.firstIncompleteDate) ? ' Preliminary Search Console query/page metrics and impression shares may change as data finalizes.' : '')
             + ' Unidentified queries cannot establish candidates. Unidentified page rows for a known query contribute to observed totals but cannot count as competing URLs.',
           candidates: bounded.items,
           pagination: paginationMetadata(source),
@@ -4694,7 +4698,8 @@ class GscMcpRuntime {
             note: `Counts reflect distinct nonblank returned dimension keys, including rows without average position. Each sample lists up to ${observed_only_sample_limit} one-period-only keys ranked by observed impressions, not an exhaustive list. Missing rows are not zero traffic or proof that a key appeared/disappeared; one-period-only keys are not compared. Sample positions require positive observed impressions and a recorded position of at least one on a supported surface.`,
           },
           data_state,
-          preliminary_data_possible: data_state !== 'final',
+          preliminary_data_possible: preliminaryAnalyticsDataPossible(data_state, end_date_a, sourceA.firstIncompleteDate)
+            || preliminaryAnalyticsDataPossible(data_state, end_date_b, sourceB.firstIncompleteDate),
           comparisons: bounded.items,
           observed_common_rows_daily_average: {
             period_a: { clicks: aDailyClicks, impressions: aDailyImpressions },

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   MAX_PAGINATED_SEARCH_ANALYTICS_ROWS,
+  earliestIncompleteAnalyticsDate,
+  preliminaryAnalyticsDataPossible,
   processQuickWins,
   querySearchAnalyticsPaginated,
   SEARCH_ANALYTICS_PAGE_SIZE,
@@ -19,6 +21,7 @@ async function withMockAnalyticsPages<T>(
   pages: Map<number, SearchAnalyticsRow[]>,
   callback: (startRows: number[]) => Promise<T>,
   aggregationTypes: Map<number, string> = new Map(),
+  metadataByOffset: Map<number, { firstIncompleteDate?: string; firstIncompleteHour?: string }> = new Map(),
 ): Promise<T> {
   const originalFetch = globalThis.fetch;
   const startRows: number[] = [];
@@ -27,9 +30,11 @@ async function withMockAnalyticsPages<T>(
     const startRow = request.startRow ?? 0;
     startRows.push(startRow);
     const responseAggregationType = aggregationTypes.get(startRow);
+    const metadata = metadataByOffset.get(startRow);
     return Response.json({
       rows: pages.get(startRow) ?? [],
       ...(responseAggregationType === undefined ? {} : { responseAggregationType }),
+      ...(metadata === undefined ? {} : { metadata }),
     });
   }) as typeof fetch;
 
@@ -55,6 +60,38 @@ const baseQuery: PaginatedSearchAnalyticsQuery = {
   endDate: '2026-01-31',
   dimensions: ['query', 'page'],
 };
+
+test('paginator retains the earliest incomplete calendar boundary, including an empty terminal probe', async () => {
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);
+  await withMockAnalyticsPages(
+    new Map([[0, firstPage], [SEARCH_ANALYTICS_PAGE_SIZE, []]]),
+    async (startRows) => {
+      const result = await querySearchAnalyticsPaginated('token', 'sc-domain:example.com', { ...baseQuery, dataState: 'final' });
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+      assert.equal(result.rows.length, SEARCH_ANALYTICS_PAGE_SIZE);
+      assert.equal(result.localLimitReached, false);
+      assert.equal(result.firstIncompleteDate, '2026-01-29');
+      assert.equal(preliminaryAnalyticsDataPossible('final', baseQuery.endDate, result.firstIncompleteDate), true);
+    },
+    new Map(),
+    new Map([
+      [0, { firstIncompleteDate: '2026-02-01' }],
+      [SEARCH_ANALYTICS_PAGE_SIZE, { firstIncompleteDate: '2026-01-30', firstIncompleteHour: '2026-01-29T23:00:00-08:00' }],
+    ]),
+  );
+});
+
+test('freshness warning uses explicit intersecting boundaries without changing finalized defaults', () => {
+  assert.equal(earliestIncompleteAnalyticsDate(), undefined);
+  assert.equal(earliestIncompleteAnalyticsDate({ first_incomplete_date: '2026-01-20', first_incomplete_hour: '2026-01-21T00:00:00-08:00' }), '2026-01-20');
+  assert.equal(earliestIncompleteAnalyticsDate({ first_incomplete_hour: '2026-01-21T00:00:00-08:00' }), '2026-01-21');
+  assert.equal(preliminaryAnalyticsDataPossible('final', '2026-01-31', '2026-01-31'), true);
+  assert.equal(preliminaryAnalyticsDataPossible(undefined, '2026-01-31', '2026-01-01'), true);
+  assert.equal(preliminaryAnalyticsDataPossible('final', '2026-01-31', '2026-02-01'), false);
+  assert.equal(preliminaryAnalyticsDataPossible(undefined, '2026-01-31'), false);
+  assert.equal(preliminaryAnalyticsDataPossible('all', '2026-01-31'), true);
+  assert.equal(preliminaryAnalyticsDataPossible('hourly_all', '2026-01-31'), true);
+});
 
 test('paginator stops after a short non-empty page', async () => {
   const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);

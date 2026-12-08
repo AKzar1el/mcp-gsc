@@ -904,6 +904,22 @@ export interface SearchAnalyticsResponseMetadata {
   first_incomplete_hour?: string;
 }
 
+/** Use the earliest calendar boundary, including explicit incomplete hours. */
+export function earliestIncompleteAnalyticsDate(metadata?: SearchAnalyticsResponseMetadata): string | undefined {
+  const date = metadata?.first_incomplete_date;
+  const hourDate = metadata?.first_incomplete_hour?.slice(0, 10);
+  return date === undefined || (hourDate !== undefined && hourDate < date) ? hourDate : date;
+}
+
+export function preliminaryAnalyticsDataPossible(
+  dataState: DataState | undefined,
+  endDate: string,
+  firstIncompleteDate?: string,
+): boolean {
+  return (dataState !== undefined && dataState !== 'final') ||
+    (firstIncompleteDate !== undefined && firstIncompleteDate <= endDate);
+}
+
 export interface SearchAnalyticsResponse {
   rows: SearchAnalyticsRow[];
   responseAggregationType?: string;
@@ -952,6 +968,8 @@ export interface PaginatedSearchAnalyticsResult {
   rows: SearchAnalyticsRow[];
   pagesFetched: number;
   localLimitReached: boolean;
+  /** Earliest incomplete calendar boundary across all observed provider pages. */
+  firstIncompleteDate?: string;
   /** Concrete aggregation observed on a page contributing rows, if reported. */
   responseAggregationType?: string;
 }
@@ -1485,9 +1503,11 @@ export async function querySearchAnalyticsPaginated(
   }
   let pagesFetched = 0;
   let observedAggregationType: string | undefined;
+  let firstIncompleteDate: string | undefined;
   const result = (localLimitReached: boolean): PaginatedSearchAnalyticsResult => ({
     rows, pagesFetched, localLimitReached,
     ...(observedAggregationType === undefined ? {} : { responseAggregationType: observedAggregationType }),
+    ...(firstIncompleteDate === undefined ? {} : { firstIncompleteDate }),
   });
 
   while (rows.length < maximumRows) {
@@ -1501,6 +1521,12 @@ export async function querySearchAnalyticsPaginated(
       startRow,
     }, options.beforeRetry);
     pagesFetched += 1;
+
+    // An empty terminal probe can still carry freshness evidence.
+    const incompleteDate = earliestIncompleteAnalyticsDate(page.metadata);
+    if (incompleteDate !== undefined && (firstIncompleteDate === undefined || incompleteDate < firstIncompleteDate)) {
+      firstIncompleteDate = incompleteDate;
+    }
 
     const acceptedRows = page.rows.slice(0, requestedRows);
     const aggregationType = page.responseAggregationType;

@@ -7233,6 +7233,48 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('honors provider incomplete metadata in direct and paginated finalized analytics', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'analytics-incomplete-boundary-user', email: 'analytics-incomplete-boundary@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const tools = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(body);
+        return response({ rows: [], metadata: { firstIncompleteDate: '2026-06-07' } });
+      };
+      const base = { site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', search_type: 'web', data_state: 'final' };
+      const direct = await tools['analytics.query'].handler({ ...base, dimensions: ['query'], row_limit: 10, start_row: 0, aggregation_type: 'auto' }) as { structuredContent: Record<string, unknown> };
+      expect(direct.structuredContent).toMatchObject({ data_state: 'final', preliminary_data_possible: true, metadata: { first_incomplete_date: '2026-06-07' } });
+      for (const [name, args] of [
+        ['insights.page_queries', { page_url: 'https://example.com/page', limit: 10, start_row: 0 }],
+        ['insights.query_pages', { query: 'example', limit: 10, start_row: 0 }],
+        ['insights.quick_wins', { min_impressions: 100, min_position: 8, max_position: 20, limit: 10, start_row: 0 }],
+        ['insights.cannibalization', { min_impressions: 1, min_page_percentage: 1, limit: 10, start_row: 0 }],
+      ] as const) {
+        const result = await tools[name].handler({ ...base, ...args }) as { structuredContent: Record<string, unknown> };
+        expect(result.structuredContent).toMatchObject({ data_state: 'final', preliminary_data_possible: true, pagination: { first_incomplete_date: '2026-06-07' } });
+      }
+      const compare = await tools['analytics.compare'].handler({
+        site_url: base.site_url, start_date_a: base.start_date, end_date_a: base.end_date,
+        start_date_b: '2026-05-25', end_date_b: '2026-05-31', dimension: 'query',
+        search_type: 'web', data_state: 'final',
+      }) as { structuredContent: Record<string, unknown> };
+      expect(compare.structuredContent).toMatchObject({ data_state: 'final', preliminary_data_possible: true, pagination: { period_a: { first_incomplete_date: '2026-06-07' }, period_b: { first_incomplete_date: '2026-06-07' } } });
+      expect(requests).toHaveLength(7);
+      expect(requests.every((request) => request.dataState === 'final')).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('offers explicitly preliminary quick wins without changing the finalized default', async () => {
     const server = await createGscMcpServer(
       workerEnv,
