@@ -1237,6 +1237,37 @@ test('listSites: retains retry of small transient 403 quota reasons', async () =
   assert.equal(result[0]?.siteUrl, 'sc-domain:example.com');
 });
 
+test('listSites: does not retry truncated 429 quota diagnostics', async () => {
+  let reservations = 0;
+  const { calls } = await withMockFetch(
+    () => new Response(JSON.stringify({
+      error: { padding: 'x'.repeat(16_384), message: 'Search Analytics load quota exceeded' },
+    }), { status: 429, headers: { 'retry-after': '0' } }),
+    () => assert.rejects(listSites('at', async () => { reservations += 1; }), (error: Error) => {
+      assert.match(error.message, /List sites failed: 429/);
+      assert.match(error.message, /Google error body truncated/);
+      assert.ok(error.message.length < 20_000);
+      return true;
+    }),
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(reservations, 0);
+});
+
+test('listSites: retains 429 retry when the complete body fits the diagnostic limit', async () => {
+  let attempts = 0;
+  let reservations = 0;
+  const { calls, result } = await withMockFetch(
+    () => ++attempts === 1
+      ? new Response('x'.repeat(16_384), { status: 429, headers: { 'retry-after': '0' } })
+      : json(200, { siteEntry: [{ siteUrl: 'sc-domain:example.com', permissionLevel: 'siteOwner' }] }),
+    () => listSites('at', async () => { reservations += 1; }),
+  );
+  assert.equal(calls.length, 2);
+  assert.equal(reservations, 1);
+  assert.equal(result[0]?.siteUrl, 'sc-domain:example.com');
+});
+
 test('getSite: limits oversized non-403 Google error diagnostics', async () => {
   let chunksProduced = 0;
   let cancelled = false;

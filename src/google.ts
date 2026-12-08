@@ -160,9 +160,9 @@ function isSearchAnalyticsLoadQuotaError(details: ReturnType<typeof googleErrorD
 
 const GOOGLE_ERROR_MAX_BYTES = 16_384;
 
-async function readBoundedGoogleError(response: Response): Promise<string> {
+async function readGoogleErrorDiagnostic(response: Response): Promise<{ text: string; complete: boolean }> {
   const reader = response.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return { text: '', complete: true };
 
   const buffer = new Uint8Array(GOOGLE_ERROR_MAX_BYTES + 1);
   let received = 0;
@@ -193,7 +193,14 @@ async function readBoundedGoogleError(response: Response): Promise<string> {
   const text = new TextDecoder().decode(
     buffer.subarray(0, Math.min(received, GOOGLE_ERROR_MAX_BYTES)),
   );
-  return truncated ? `${text} [Google error body truncated]` : text;
+  return {
+    text: truncated ? `${text} [Google error body truncated]` : text,
+    complete: !truncated,
+  };
+}
+
+async function readBoundedGoogleError(response: Response): Promise<string> {
+  return (await readGoogleErrorDiagnostic(response)).text;
 }
 
 async function classifyGoogleReadResponse(
@@ -206,15 +213,15 @@ async function classifyGoogleReadResponse(
   // Consume the original quota-error body once; cloning and parsing the whole stream
   // before error handling bypasses the diagnostic limit.
   let text: string;
-  let bodyReadable = true;
+  let bodyComplete: boolean;
   try {
-    text = await readBoundedGoogleError(response);
+    ({ text, complete: bodyComplete } = await readGoogleErrorDiagnostic(response));
   } catch (error) {
     if (isAbortError(error)) throw error;
     // The HTTP status is already known. Do not lose quota/permission evidence
     // or retry a potentially non-recoverable quota error as a network failure.
     text = '[Google error body unavailable]';
-    bodyReadable = false;
+    bodyComplete = false;
   }
   const headers = new Headers(response.headers);
   headers.delete('content-length');
@@ -227,9 +234,9 @@ async function classifyGoogleReadResponse(
   const details = googleErrorDetailsFromText(text);
   return {
     response: boundedResponse,
-    // A concrete load quota takes precedence over a generic transient reason.
+    // An incomplete diagnostic can hide a non-retryable quota reason.
     // Immediate retries cannot recover a short-term Search Analytics load limit.
-    retryable: bodyReadable && !isSearchAnalyticsLoadQuotaError(details) &&
+    retryable: bodyComplete && !isSearchAnalyticsLoadQuotaError(details) &&
       (response.status === 429 || details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason))),
   };
 }
