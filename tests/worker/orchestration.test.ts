@@ -2701,6 +2701,9 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('page contains the exact page_contains');
       expect(guidance).toContain('same URL-section');
       expect(guidance).toContain('identical regional and device');
+      expect(guidance).toContain('preliminary_data_possible in every analytics response');
+      expect(guidance).toContain('withhold change classifications and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. Report clicks'));
       expect(guidance).toContain('Never call indexing.request');
       expect(fetchSpy).not.toHaveBeenCalled();
       await expect(prompts['gsc-brand-traffic-review'].handler({
@@ -2903,6 +2906,10 @@ describe('Worker orchestration', () => {
       }
       expect(text).toContain('insights.quick_wins');
       expect(text).toContain('insights.page_queries');
+      expect(text).toContain('preliminary_data_possible');
+      expect(text).toContain('withhold candidate prioritization and action recommendations');
+      expect(text).toContain('If any optional follow-up reports preliminary_data_possible=true');
+      expect(text.indexOf('preliminary_data_possible')).toBeLessThan(text.indexOf('3. Prioritize'));
       expect(text).toContain('not property-wide');
       expect(text).toContain('not a live rank');
       expect(text).toContain('not zero traffic');
@@ -3066,6 +3073,10 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('not proof');
       expect(guidance).toContain('not property-wide');
       expect(guidance).toContain('pass the same page_contains URL-section filter');
+      expect(guidance).toContain('preliminary_data_possible');
+      expect(guidance).toContain('withhold candidate prioritization and action recommendations');
+      expect(guidance).toContain('If any optional follow-up reports preliminary_data_possible=true');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('3. Identify'));
       expect(guidance).toContain('Never request indexing');
       const combined = await prompts['gsc-query-overlap-review'].handler({
         site_url: 'sc-domain:example.com',
