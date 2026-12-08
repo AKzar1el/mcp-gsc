@@ -329,6 +329,36 @@ test('weekly digest withholds finalized comparisons when any source explicitly r
   }
 });
 
+test('preliminary weekly digest preserves explicit source freshness boundaries without extra reads', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  const { result: report, calls } = await withMockFetch(
+    (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { dimensions: string[]; dataState: string; endDate: string };
+      assert.equal(body.dataState, 'all');
+      assert.equal(body.endDate, '2026-09-20');
+      const dimension = body.dimensions[0];
+      const metadata = dimension === 'query'
+        ? { firstIncompleteDate: '2026-09-19' }
+        : dimension === 'page'
+          ? { firstIncompleteHour: '2026-09-20T08:00:00-07:00' }
+          : { firstIncompleteDate: '2026-09-21' };
+      return json(200, { rows: [], metadata });
+    },
+    () => generateWeeklyDigest(
+      { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+      'sc-domain:example.com', '2026-09-20', undefined, '2026-09-20',
+    ),
+  );
+  assert.equal(calls.length, 3);
+  assert.match(report, /Preliminary Search Console data/);
+  assert.match(report, /current queries: 2026-09-19/);
+  assert.match(report, /current pages: 2026-09-20T08:00:00-07:00/);
+  assert.doesNotMatch(report, /current aggregate: 2026-09-21/);
+  assert.match(report, /missing data is not a measured zero/);
+  assert.match(report, /No week-over-week comparisons/);
+  assert.doesNotMatch(report, /Finalized-only Search Analytics|Quick numbers/);
+});
+
 test('weekly digest ranks impression-only queries by net growth, not current impressions', async () => {
   const { generateWeeklyDigest } = await import('../src/digest');
   const queryRow = (query: string, impressions: number) => ({

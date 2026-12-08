@@ -278,10 +278,9 @@ export async function generateWeeklyDigest(
     [prevQueriesResponse, dates.prevEnd, 'previous queries'],
   ] as const;
   const incompleteSources = freshnessSources.flatMap(([response, end, label]) => {
-    const boundaries = [response?.metadata?.first_incomplete_date, response?.metadata?.first_incomplete_hour?.slice(0, 10)]
-      .filter((date): date is string => date !== undefined && date <= end)
-      .sort();
-    return boundaries.length ? [`${label}: ${boundaries[0]}`] : [];
+    const boundaries = [response?.metadata?.first_incomplete_date, response?.metadata?.first_incomplete_hour]
+      .filter((boundary): boundary is string => boundary !== undefined && boundary.slice(0, 10) <= end);
+    return boundaries.length ? [`${label}: ${boundaries.join(', ')}`] : [];
   });
   const finalityContradicted = !isPreliminary && incompleteSources.length > 0;
 
@@ -301,6 +300,9 @@ export async function generateWeeklyDigest(
       finalityContradicted
         ? `> **Search Console finality unverified:** Google returned an explicit incomplete-data boundary despite the finalized-only request (${incompleteSources.join('; ')}). These source periods cannot be treated as finalized.`
         : '> **Preliminary Search Console data:** Explicitly requested recent dates may include incomplete metrics. Google may revise these values as reporting finishes.',
+      ...(isPreliminary && incompleteSources.length > 0
+        ? [`> Google reported incomplete-data boundaries (${incompleteSources.join('; ')}).`]
+        : []),
       '',
     ];
     if (currentTotalsResponse.rows.length === 0) {
