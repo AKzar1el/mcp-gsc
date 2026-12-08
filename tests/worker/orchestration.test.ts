@@ -293,6 +293,9 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('dimensions=["date"]');
       expect(guidance).toContain('analytics.query');
       expect(guidance).toContain('data_state="final"');
+      expect(guidance).toContain('preliminary_data_possible');
+      expect(guidance).toContain('withhold daily change comparisons, onset estimates and follow-up diagnostics');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. For each date'));
       expect(guidance).toContain('seven days earlier');
       expect(guidance).toContain('not measured zero');
       expect(guidance).toContain('"country":"DEU"');
@@ -300,6 +303,7 @@ describe('Worker orchestration', () => {
       const multimodal = (await prompt.handler({ ...args, search_type: 'webMultimodal' })).messages[0].content.text;
       expect(multimodal).toContain('"search_type":"webMultimodal"');
       expect(multimodal).toContain('Never request the unavailable text-query dimension');
+      expect(multimodal).toContain('withhold daily change comparisons, onset estimates and follow-up diagnostics');
       expect(guidance).toContain('Never call indexing.request');
       expect(fetchSpy).not.toHaveBeenCalled();
       const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -531,6 +535,7 @@ describe('Worker orchestration', () => {
         expect(guidance).toContain('"countries":["DEU","AUT"]');
         expect(guidance).toContain('"devices":["MOBILE","DESKTOP"]');
         expect(guidance).toContain('average position is unavailable');
+        expect(guidance).toContain('withhold daily change comparisons, onset estimates and follow-up diagnostics');
         expect(guidance).toContain('not measured zero');
         expect(guidance).toContain('same exact property');
         expect(guidance).toContain('same search_type');
