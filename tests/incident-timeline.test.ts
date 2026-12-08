@@ -320,6 +320,34 @@ test('all-data without an incomplete boundary does not assert finalized daily ob
   assert.equal(result.change_points.length, 0);
 });
 
+test('filtered all-data timeline cannot borrow finality from a separate property control response', () => {
+  const args = input({
+    data_state: 'all',
+    dimension_filter_groups: [{
+      groupType: 'and', filters: [{ dimension: 'device', operator: 'equals', expression: 'DESKTOP' }],
+    }],
+  });
+  const dates = planIncidentTimeline(args).dates;
+  const rows = dates.map((day, i) => row(day, i < 5 ? 50 : 1, i < 5 ? 500 : 10, 4));
+  const control = {
+    rows,
+    metadata: { first_incomplete_date: '2026-09-11', first_incomplete_hour: '2026-09-11T13:00:00-07:00' },
+  };
+  const result = analyze(args, rows, { control });
+  assert.equal(result.observation.all_days_reported_and_final, false);
+  assert.equal(result.observation.first_incomplete_date, null);
+  assert.equal(result.observation.first_incomplete_hour, null);
+  assert.equal(result.observation.preliminary_days, dates.length);
+  assert.equal(result.comparison.status, 'partial_observed');
+  assert.equal(result.change_points.length, 0);
+  assert.deepEqual(result.source.control_metadata, control.metadata);
+
+  const verified = analyze(args, rows, { control, metadata: { first_incomplete_date: '2026-09-09' } });
+  assert.equal(verified.observation.first_incomplete_date, '2026-09-09');
+  assert.equal(verified.observation.first_incomplete_hour, null);
+  assert.equal(verified.observation.preliminary_days, 2);
+});
+
 test('aggregate alignment accepts empty keys but requires matching concrete aggregation', () => {
   const args = input({ start_date: '2026-09-01', end_date: '2026-09-04', include_property_aggregate: true });
   const rows = planIncidentTimeline(args).dates.map((day) => row(day, 1, 10, 2));

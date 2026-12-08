@@ -386,11 +386,11 @@ export function buildIncidentTimeline(
   const dayMetadata = sources.daily.metadata;
   const controlMetadata = sources.control?.metadata;
   const aggregateMetadata = sources.aggregate?.metadata;
+  // Only the daily response can establish its own freshness boundary. The
+  // independent control read may have a different scope or freshness state.
   const incompleteCandidates = [
     dayMetadata?.first_incomplete_date,
     dayMetadata?.first_incomplete_hour?.slice(0, 10),
-    controlMetadata?.first_incomplete_date,
-    controlMetadata?.first_incomplete_hour?.slice(0, 10),
   ].filter((value): value is string => value !== undefined);
   const firstIncomplete = incompleteCandidates.sort()[0] ?? null;
   const positionSupported = input.search_type !== 'discover' && input.search_type !== 'googleNews';
@@ -493,8 +493,8 @@ export function buildIncidentTimeline(
       preliminary_days: daily.filter((day) => day.preliminary).length,
       all_days_reported_and_final: completeDaily,
       first_incomplete_date: firstIncomplete,
-      first_incomplete_hour: dayMetadata?.first_incomplete_hour ?? controlMetadata?.first_incomplete_hour ?? null,
-      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness. With data_state=all and no reported incomplete boundary, all dates are potentially preliminary.',
+      first_incomplete_hour: dayMetadata?.first_incomplete_hour ?? null,
+      note: 'Google omits dates with no returned Search Analytics data. Omitted is not measured zero; even full date coverage does not guarantee provider-level exhaustiveness. With data_state=all and no incomplete boundary in the daily response itself, all dates are potentially preliminary; control metadata cannot establish daily finality.',
     },
     daily,
     baseline,
