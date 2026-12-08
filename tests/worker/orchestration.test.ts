@@ -129,6 +129,9 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('"end_date":"2026-11-10"');
       expect(guidance).toContain('result_page.has_more');
       expect(guidance).toContain('resolved start_date and end_date');
+      expect(guidance).toContain('preliminary_data_possible');
+      expect(guidance).toContain('stop before pagination or optional URL Inspection');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('4. When result_page.has_more'));
       expect(guidance).toContain('not index coverage');
       expect(guidance).toContain('anonymized queries');
       expect(guidance).toContain('Never call indexing.request');
@@ -8758,6 +8761,47 @@ describe('Worker orchestration', () => {
         has_more: false,
       });
       expect(first.structuredContent.result_page.next_start_row).toBeUndefined();
+      expect(first.structuredContent).toMatchObject({ preliminary_data_possible: false });
+      expect(first.structuredContent).not.toHaveProperty('metadata');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves provider incomplete boundaries in Search-visible page results without extra requests', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'page-finality-user', email: 'page-finality@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      for (const scenario of [
+        { boundary: '2026-06-07', rows: [{ keys: ['https://example.com/a'], clicks: 2, impressions: 20, ctr: 0.1, position: 4 }], preliminary: true },
+        { boundary: '2026-06-06', rows: [], preliminary: true },
+        { boundary: '2026-06-08', rows: [], preliminary: false },
+      ]) {
+        globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+          requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          return response({ rows: scenario.rows, metadata: { firstIncompleteDate: scenario.boundary } });
+        };
+        const result = await registered['indexing.list_pages'].handler({
+          site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', row_limit: 10, start_row: 0,
+        }) as { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+        expect(result.structuredContent).toMatchObject({
+          preliminary_data_possible: scenario.preliminary,
+          metadata: { first_incomplete_date: scenario.boundary },
+        });
+        expect(result.structuredContent.pages).toHaveLength(scenario.rows.length);
+        expect(String(result.structuredContent.note).includes('Preliminary Search Console metrics')).toBe(scenario.preliminary);
+        expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+      }
+      expect(requests).toHaveLength(3);
+      expect(requests.every((request) => request.dataState === undefined)).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
     }
