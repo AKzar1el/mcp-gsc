@@ -251,10 +251,11 @@ function observedMap(rows: SearchAnalyticsRow[], dimension: ShiftDimension) {
   let malformed = 0;
   for (const row of rows) {
     if (!Array.isArray(row.keys) || row.keys.length !== expected ||
-      row.keys.some((key) => typeof key !== 'string')) {
+      row.keys.some((key) => typeof key !== 'string' || key.trim() === '')) {
       malformed += 1;
       continue;
     }
+    // Keep exact nonblank identities; trimming would merge distinct keys.
     // JSON tuples avoid collisions between e.g. ['a,b'] and ['a', 'b'].
     // Duplicate provider tuples are ambiguous; never overwrite or sum them.
     const identifier = JSON.stringify(row.keys);
@@ -441,7 +442,7 @@ export function buildShiftReport(input: {
     },
     analyses,
     output_byte_limit_reached: false,
-    evidence_boundary: 'Measured changes use only exact dimension tuples observed in both bounded Search Analytics periods; omitted or ambiguous keys are never imputed as zero. CTR changes require positive impressions in both periods and are null otherwise. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
+    evidence_boundary: 'Measured changes use only exact, nonblank dimension tuples observed in both bounded Search Analytics periods; blank identifiers are excluded as malformed, and omitted or ambiguous keys are never imputed as zero. CTR changes require positive impressions in both periods and are null otherwise. Query, page and query-page samples overlap and MUST NOT be summed. Contradictory concrete aggregation modes are rejected; an absent or auto mode is unverified. Provider may return only top rows, including after a short page; these are neither property-wide totals nor index-coverage evidence.',
     hypotheses: [
       'Worsening average position on matched returned keys could contribute to lower visibility; it is not proof of ranking causation or a live rank.',
       'Differences in earlier-only/later-only returned keys indicate changed observed sample composition, not verified appearances, disappearances or deindexing.',

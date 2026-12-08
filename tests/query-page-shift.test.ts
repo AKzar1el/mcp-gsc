@@ -131,6 +131,40 @@ test('duplicate and malformed provider tuples are excluded, not overwritten or f
   assert.equal(analysis.observed_keys.later_only, 0);
 });
 
+test('blank dimension identifiers cannot establish matched or one-sided shift evidence', () => {
+  const query: ShiftAnalysisInput = {
+    dimension: 'query',
+    earlier: source([row([''], 40, 400, 2), row(['valid'], 5, 50, 3)]),
+    later: source([row([''], 1, 10, 20), row(['   '], 4, 40, 4), row(['valid'], 3, 30, 5)]),
+  };
+  const page: ShiftAnalysisInput = {
+    dimension: 'page',
+    earlier: source([row(['\t'], 9, 90, 2)]),
+    later: source([]),
+  };
+  const pair: ShiftAnalysisInput = {
+    dimension: 'query_page',
+    earlier: source([row(['valid', ''], 8, 80, 2), row([' exact ', '/page'], 2, 20, 3)]),
+    later: source([row(['valid', ''], 1, 10, 12), row([' ', '/page'], 2, 20, 4), row([' exact ', '/page'], 1, 10, 5)]),
+  };
+  const [queries, pages, pairs] = report([query, page, pair]).analyses;
+  assert.equal(queries.source.earlier.rows_fetched, 2);
+  assert.equal(queries.source.later.rows_fetched, 3);
+  assert.equal(queries.observed_keys.malformed_excluded, 3);
+  assert.equal(queries.observed_keys.common, 1);
+  assert.equal(queries.observed_keys.observed_jaccard, 1);
+  assert.equal(queries.matched_sample_totals.click_change, -2);
+  assert.equal(queries.signals.position_worsening_common_keys, 1);
+  assert.deepEqual(queries.ranked_declines.clicks.map((entry) => entry.keys), [['valid']]);
+  assert.deepEqual(queries.observed_only_samples.later, []);
+  assert.equal(pages.observed_keys.malformed_excluded, 1);
+  assert.equal(pages.observed_keys.observed_jaccard, null);
+  assert.equal(pages.signals.observed_key_mix_differs, false);
+  assert.equal(pairs.observed_keys.malformed_excluded, 3);
+  assert.equal(pairs.observed_keys.common, 1);
+  assert.deepEqual(pairs.ranked_declines.average_position.map((entry) => entry.keys), [[' exact ', '/page']]);
+});
+
 test('zero-valued observations remain real; missing and unsupported positions stay null', () => {
   const query: ShiftAnalysisInput = {
     dimension: 'query',
