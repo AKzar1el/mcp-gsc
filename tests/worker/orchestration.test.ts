@@ -949,6 +949,10 @@ describe('Worker orchestration', () => {
     expect(guidance).toContain('urls.inspect');
     expect(guidance).toContain('not zero traffic');
     expect(guidance).toContain('do not submit');
+    expect(guidance).toContain('Current-week snapshot (finality unverified)');
+    expect(guidance).toContain('stop before additional diagnostic reads');
+    expect(guidance.indexOf('Current-week snapshot (finality unverified)')).toBeLessThan(guidance.indexOf('3. Use insights.content_decay'));
+    expect(guidance).toContain('check its own preliminary_data_possible flag');
     const segmented = await prompts['gsc-traffic-drop-triage'].handler({
       site_url: 'sc-domain:example.com',
       end_date: '2026-11-10',
@@ -1052,6 +1056,9 @@ describe('Worker orchestration', () => {
       expect(guidance).not.toContain('both accept URL substrings rather than this exact page');
       expect(guidance).not.toContain('2. Start with reports.weekly_digest');
       expect(guidance).toContain('missing days are unknown');
+      expect(guidance).toContain('withhold change classifications and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('3. Compare only'));
+      expect(guidance).toContain('check its own preliminary_data_possible flag');
       expect(fetchSpy).not.toHaveBeenCalled();
       await expect(prompt.handler({ ...parsed.data, page_contains: '/de/' })).rejects.toThrow();
       await expect(prompt.handler({ ...parsed.data, page_url: 'https://other.example.net/private' })).rejects.toThrow();
@@ -1771,6 +1778,9 @@ describe('Worker orchestration', () => {
         'withhold absolute and percentage differences',
       ]) expect(text).toContain(required);
       expect(text).not.toContain('page contains page_url');
+      expect(text).toContain('withhold change classifications and action recommendations');
+      expect(text.indexOf('preliminary_data_possible')).toBeLessThan(text.indexOf('3. Report clicks'));
+      expect(text).toContain('stop before optional drilldowns');
       const exact = await prompt.argsSchema.safeParseAsync({
         site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/tool/',
         end_date: '2026-11-10', query: 'Technical SEO', search_type: 'image',
