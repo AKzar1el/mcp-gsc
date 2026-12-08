@@ -205,7 +205,17 @@ async function classifyGoogleReadResponse(
 
   // Consume the original quota-error body once; cloning and parsing the whole stream
   // before error handling bypasses the diagnostic limit.
-  const text = await readBoundedGoogleError(response);
+  let text: string;
+  let bodyReadable = true;
+  try {
+    text = await readBoundedGoogleError(response);
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    // The HTTP status is already known. Do not lose quota/permission evidence
+    // or retry a potentially non-recoverable quota error as a network failure.
+    text = '[Google error body unavailable]';
+    bodyReadable = false;
+  }
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
@@ -219,7 +229,7 @@ async function classifyGoogleReadResponse(
     response: boundedResponse,
     // A concrete load quota takes precedence over a generic transient reason.
     // Immediate retries cannot recover a short-term Search Analytics load limit.
-    retryable: !isSearchAnalyticsLoadQuotaError(details) &&
+    retryable: bodyReadable && !isSearchAnalyticsLoadQuotaError(details) &&
       (response.status === 429 || details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason))),
   };
 }

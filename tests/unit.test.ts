@@ -1291,6 +1291,49 @@ test('listSites: does not retry when Retry-After exceeds the MCP retry budget', 
   assert.equal(calls.length, 1);
 });
 
+for (const status of [403, 429]) {
+  test(`inspectUrlsSequentially: retains HTTP ${status} when the error body fails`, async () => {
+    const urls = ['https://example.com/first', 'https://example.com/second'];
+    let reservations = 0;
+    const { result, calls } = await withMockFetch(
+      (_url, init) => {
+        const inspected = JSON.parse(String(init?.body)).inspectionUrl as string;
+        if (inspected !== urls[0]) return json(200, { inspectionResult: { inspected } });
+        return new Response(new ReadableStream({
+          start(controller) { controller.error(new TypeError('response stream disconnected')); },
+        }), { status, headers: { 'retry-after': '60' } });
+      },
+      () => inspectUrlsSequentially('at', 'https://example.com/', urls, undefined, async () => {
+        reservations += 1;
+      }),
+    );
+    assert.equal(reservations, 0);
+    assert.match(result[0]?.error ?? '', new RegExp(`URL inspection failed: ${status}.*Google error body unavailable`));
+    if (status === 429) {
+      assert.equal(calls.length, 1);
+      assert.match(result[1]?.error ?? '', /Not inspected because Google URL Inspection reported a quota/);
+    } else {
+      assert.equal(calls.length, 2);
+      assert.deepEqual(result[1]?.inspectionResult, { inspected: urls[1] });
+    }
+  });
+}
+
+test('listSites: propagates cancellation while reading a quota response', async () => {
+  let attempts = 0;
+  const { calls } = await withMockFetch(
+    () => {
+      attempts += 1;
+      return new Response(new ReadableStream({
+        start(controller) { controller.error(new DOMException('Request canceled', 'AbortError')); },
+      }), { status: 429 });
+    },
+    () => assert.rejects(listSites('at'), { name: 'AbortError' }),
+  );
+  assert.equal(attempts, 1);
+  assert.equal(calls.length, 1);
+});
+
 test('listSites: malformed Retry-After values never bypass retry backoff', async () => {
   const originalSetTimeout = globalThis.setTimeout;
   const originalNow = Date.now;
