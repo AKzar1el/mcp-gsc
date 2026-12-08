@@ -23,7 +23,7 @@ function source(rows: SearchAnalyticsRow[], truncated = false): ShiftSource {
     rows_per_page: 100, page_cap: 1,
     local_page_cap_reached: truncated, short_page_observed: !truncated,
     next_source_start_row: truncated ? rows.length : null,
-    aggregation_types: ['auto'], provider_exhaustiveness_guaranteed: false,
+    aggregation_types: ['auto'], first_incomplete_date: null, provider_exhaustiveness_guaranteed: false,
   };
 }
 function report(sources: ShiftAnalysisInput[], options: {
@@ -319,6 +319,35 @@ test('provider short page is recorded but never falsely declared exhaustive', as
     assert.equal(result.short_page_observed, true);
     assert.equal(result.local_page_cap_reached, false);
     assert.equal(result.provider_exhaustiveness_guaranteed, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('explicit incomplete boundaries survive paginated shift reads and override final requests', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return calls === 1
+      ? Response.json({ rows: [row(['one'], 2, 10, 2)], metadata: { firstIncompleteDate: '2026-10-07' } })
+      : Response.json({ rows: [], metadata: { firstIncompleteHour: '2026-10-05T13:00:00-07:00' } });
+  };
+  try {
+    const later = await fetchShiftSource('synthetic-token', 'sc-domain:example.test', {
+      startDate: '2026-10-04', endDate: '2026-10-06',
+      dimensions: ['query'], type: 'web', dataState: 'final',
+    }, 1, 2, async () => {});
+    assert.equal(calls, 2);
+    const query: ShiftAnalysisInput = {
+      dimension: 'query', earlier: source([row(['one'], 3, 20, 1)]), later,
+    };
+    const result = report([query, emptyPageSource]);
+    assert.equal(result.preliminary_data_possible, true);
+    assert.equal(result.analyses[0].source.later.first_incomplete_date, '2026-10-05');
+    assert.equal(result.analyses[0].source.earlier.first_incomplete_date, null);
+    const outside = { ...query, later: { ...later, first_incomplete_date: '2026-10-07' } };
+    assert.equal(report([outside, emptyPageSource]).preliminary_data_possible, false);
   } finally {
     globalThis.fetch = originalFetch;
   }

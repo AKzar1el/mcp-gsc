@@ -42,6 +42,7 @@ export interface ShiftSource {
   short_page_observed: boolean;
   next_source_start_row: number | null;
   aggregation_types: string[];
+  first_incomplete_date: string | null;
   provider_exhaustiveness_guaranteed: false;
 }
 export type ShiftSourceInput = Omit<SearchAnalyticsQuery, 'rowLimit' | 'startRow'>;
@@ -66,6 +67,7 @@ const SOURCE_SCHEMA = z.object({
   short_page_observed: z.boolean(),
   next_source_start_row: z.number().int().nonnegative().nullable(),
   aggregation_types: z.array(z.string()),
+  first_incomplete_date: z.string().nullable().describe('Earliest explicit incomplete date or calendar date of an incomplete hour across this source’s provider pages; null if no boundary was returned.'),
   provider_exhaustiveness_guaranteed: z.literal(false),
 });
 const MATCHED_SCHEMA = z.object({
@@ -85,7 +87,7 @@ export const QUERY_PAGE_SHIFT_OUTPUT_SCHEMA = {
   site_url: z.string(),
   search_type: z.enum(['web', 'image', 'video', 'news']),
   data_state: z.enum(['final', 'all']),
-  preliminary_data_possible: z.boolean(),
+  preliminary_data_possible: z.boolean().describe('True for all-data requests or when an explicit provider incomplete boundary intersects a requested period.'),
   filters: z.object({
     country: z.string().nullable(), device: z.string().nullable(),
     query_contains: z.string().nullable(), page_contains: z.string().nullable(),
@@ -184,6 +186,7 @@ export async function fetchShiftSource(
   const aggregations = new Set<string>();
   const seenDimensionTuples = new Set<string>();
   let observedAggregationType: string | undefined;
+  let firstIncompleteDate: string | null = null;
   let pagesFetched = 0;
   let shortPage = false;
   let lastPageFull = false;
@@ -192,6 +195,12 @@ export async function fetchShiftSource(
       ...query, rowLimit: rowsPerPage, startRow: page * rowsPerPage,
     }, beforeRetry);
     pagesFetched += 1;
+    // Even an empty pagination probe can carry an explicit freshness boundary.
+    for (const date of [result.metadata?.first_incomplete_date, result.metadata?.first_incomplete_hour?.slice(0, 10)]) {
+      if (date !== undefined && (firstIncompleteDate === null || date < firstIncompleteDate)) {
+        firstIncompleteDate = date;
+      }
+    }
     const mode = result.responseAggregationType;
     if (result.rows.length && mode) {
       if (mode !== 'auto') {
@@ -228,6 +237,7 @@ export async function fetchShiftSource(
     short_page_observed: shortPage,
     next_source_start_row: lastPageFull ? pagesFetched * rowsPerPage : null,
     aggregation_types: [...aggregations],
+    first_incomplete_date: firstIncompleteDate,
     provider_exhaustiveness_guaranteed: false,
   };
 }
@@ -414,9 +424,14 @@ export function buildShiftReport(input: {
     source, periods.earlierDays, periods.laterDays,
     input.resultLimit, input.minImpressionsPerPeriod,
   ));
+  const intersectsIncomplete = (source: ShiftSource, end: string) =>
+    source.first_incomplete_date !== null && source.first_incomplete_date <= end;
+  const preliminaryPossible = input.dataState === 'all' || input.sources.some((source) =>
+    intersectsIncomplete(source.earlier, input.windows.earlier.end) ||
+    intersectsIncomplete(source.later, input.windows.later.end));
   const result = {
     site_url: input.siteUrl, search_type: input.searchType,
-    data_state: input.dataState, preliminary_data_possible: input.dataState === 'all',
+    data_state: input.dataState, preliminary_data_possible: preliminaryPossible,
     filters: {
       country: input.filters.country ?? null,
       device: input.filters.device ?? null,
