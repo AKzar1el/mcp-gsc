@@ -3755,7 +3755,8 @@ class GscMcpRuntime {
             ? 'Quick-win opportunities are scoped by Google-side exact page (case-sensitive equals) or URL section, exact query (case-sensitive equals) or query topic, searcher country and/or device filters; results are not property-wide. The searcher country does not identify page language. Missing Search Analytics rows do not mean zero traffic.'
             : 'Quick-win opportunities derive from returned query/page rows, which are not guaranteed exhaustive; missing rows do not mean zero traffic.')
             + (countries || devices ? ' Selected country/device lists are ORed within each dimension and ANDed across dimensions at Google; this is one combined segment, not independent market/device attribution.' : '')
-            + (search_type !== 'web' ? ' Only this selected search surface is represented, not combined Web or all-search traffic.' : ''),
+            + (search_type !== 'web' ? ' Only this selected search surface is represented, not combined Web or all-search traffic.' : '')
+            + ' Rows without an identified query or page cannot establish an actionable quick win.',
           quick_wins: bounded.items,
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,
@@ -3878,7 +3879,8 @@ class GscMcpRuntime {
             ? 'Candidates and observed impression shares are restricted to Google-filtered query/page rows by URL section, query topic, searcher country and/or device, not property-wide or all-device totals; searcher country is not page language. A page filter restricts which competing URLs are included. Missing Search Analytics rows are not zero.'
             : 'Candidates and observed impression shares use returned query/page rows, not true query-level property totals; missing rows are not zero.')
             + (countries || devices ? ' Selected country/device lists are ORed within each dimension and ANDed across dimensions at Google; this is one combined segment, not independent country/device attribution.' : '')
-            + (data_state === 'all' ? ' Preliminary Search Console query/page metrics and impression shares may change as data finalizes.' : ''),
+            + (data_state === 'all' ? ' Preliminary Search Console query/page metrics and impression shares may change as data finalizes.' : '')
+            + ' Unidentified queries cannot establish candidates. Unidentified page rows for a known query contribute to observed totals but cannot count as competing URLs.',
           candidates: bounded.items,
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,

@@ -1672,6 +1672,8 @@ export function processQuickWins(
     .filter(
       (row) =>
         (row.keys?.length ?? 0) >= 2 &&
+        row.keys![0].trim() !== '' &&
+        row.keys![1].trim() !== '' &&
         row.position >= minPosition &&
         row.position <= maxPosition &&
         row.impressions >= minImpressions &&
@@ -1721,6 +1723,7 @@ export function processCannibalization(
     if ((row.keys?.length ?? 0) < 2) continue;
     const query = row.keys![0];
     const page = row.keys![1];
+    if (query.trim() === '') continue;
     if (!queryGroups.has(query)) {
       queryGroups.set(query, []);
     }
@@ -1741,6 +1744,9 @@ export function processCannibalization(
 
     const competingPages = pages
       .filter((p) =>
+        // Unidentified page rows still contribute to the observed denominator,
+        // but cannot establish a second competing URL.
+        p.page.trim() !== '' &&
         totalImpressions > 0 &&
         p.impressions > 0 &&
         p.impressions >= minImpressions &&

@@ -3050,6 +3050,43 @@ test('processQuickWins: requires a valid average position backed by impressions'
   assert.deepEqual(processQuickWins(rows, 0, 0.1, 20, 0).map(row => row.query), ['valid position']);
 });
 
+test('processQuickWins: requires identified query and page keys without rewriting them', () => {
+  const rows = [
+    { keys: ['', 'https://example.com/a'], clicks: 0, impressions: 500, ctr: 0, position: 12 },
+    { keys: ['   ', 'https://example.com/b'], clicks: 0, impressions: 400, ctr: 0, position: 12 },
+    { keys: ['query', ''], clicks: 0, impressions: 300, ctr: 0, position: 12 },
+    { keys: ['query', ' \t'], clicks: 0, impressions: 200, ctr: 0, position: 12 },
+    { keys: [' Query ', 'https://example.com/C'], clicks: 0, impressions: 100, ctr: 0, position: 12 },
+  ];
+  assert.deepEqual(processQuickWins(rows, 100, 8, 20).map(row => [row.query, row.page]),
+    [[' Query ', 'https://example.com/C']]);
+});
+
+test('processCannibalization: never treats unidentified keys as competing pages or queries', () => {
+  const row = (query: string, page: string, impressions: number) => ({
+    keys: [query, page], clicks: 0, impressions, ctr: 0, position: 12,
+  });
+  const rows = [
+    row('', 'https://example.com/a', 100),
+    row('', 'https://example.com/b', 100),
+    row(' \t', 'https://example.com/a', 100),
+    row(' \t', 'https://example.com/b', 100),
+    row('one identified page', 'https://example.com/a', 100),
+    row('one identified page', '', 100),
+    row('one identified page', ' ', 100),
+    row('two identified pages', 'https://example.com/a', 100),
+    row('two identified pages', 'https://example.com/b', 100),
+    row('two identified pages', '', 200),
+  ];
+  const candidates = processCannibalization(rows, 50, 20);
+  assert.deepEqual(candidates.map(candidate => candidate.query), ['two identified pages']);
+  assert.equal(candidates[0].total_impressions, 400);
+  assert.deepEqual(candidates[0].pages.map(page => [page.page, page.impression_share]), [
+    ['https://example.com/a', 25], ['https://example.com/b', 25],
+  ]);
+  assert.deepEqual(processCannibalization(rows, 50, 30), []);
+});
+
 test('processCannibalization: groups by query and finds multiple pages with min impressions and share percentage', () => {
   const rows = [
     // Cannibalized query: query1 is split across page1 and page2
