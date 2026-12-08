@@ -864,6 +864,31 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('withholds finalized cohort and segment movement claims when source data is preliminary', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const name of ['gsc-query-cohort-review', 'gsc-page-cohort-review', 'gsc-country-movement-review', 'gsc-device-movement-review']) {
+        const guidance = (await prompts[name].handler({
+          site_url: 'sc-domain:example.com', end_date: '2026-06-20', search_type: 'web',
+        })).messages[0].content.text;
+        expect(guidance).toContain('preliminary_data_possible');
+        expect(guidance).toContain('even when data_state=final was requested');
+        expect(guidance).toContain('withhold change classifications and action recommendations');
+        expect(guidance).toContain('stop before optional drilldowns');
+        expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('3. '));
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('omits nonexistent page-cohort filters when unscoped and preserves device-only scope', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
