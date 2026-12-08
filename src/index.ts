@@ -744,6 +744,7 @@ const CANNIBALIZATION_OUTPUT_SCHEMA = {
 const CONTENT_DECAY_OUTPUT_SCHEMA = {
   site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA.describe('The exact Search Console property used for both historical comparison periods.'),
   search_type: z.enum(['web', 'image', 'video', 'news', 'webMultimodal']),
+  preliminary_data_possible: z.boolean().describe('True when an explicit provider incomplete boundary intersects either comparison period, despite requesting finalized data.'),
   classification_filter: CONTENT_DECAY_CLASSIFICATION_FILTER_SCHEMA,
   min_click_loss: z.number().int().nonnegative().nullable(),
   page_url: z.string().nullable(),
@@ -4006,6 +4007,8 @@ class GscMcpRuntime {
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
         assertComparableSearchAnalyticsAggregation(recentSource, previousSource);
+        const preliminaryDataPossible = preliminaryAnalyticsDataPossible('final', recentEnd, recentSource.firstIncompleteDate)
+          || preliminaryAnalyticsDataPossible('final', previousEnd, previousSource.firstIncompleteDate);
         // Both sources are already scoped at Google and checked by
         // querySearchAnalytics. Local Unicode case folding can disagree with
         // Google's matching and silently discard observed pages.
@@ -4034,6 +4037,7 @@ class GscMcpRuntime {
         const payload = {
           site_url,
           search_type,
+          preliminary_data_possible: preliminaryDataPossible,
           classification_filter,
           min_click_loss: min_click_loss ?? null,
           page_url: page_url ?? null,
@@ -4054,7 +4058,8 @@ class GscMcpRuntime {
             previous: { start: previousStart, end: previousEnd },
           },
           comparison_scope: 'common_returned_rows_only' as const,
-          comparison_note: COMMON_RETURNED_ROWS_COMPARISON_NOTE,
+          comparison_note: COMMON_RETURNED_ROWS_COMPARISON_NOTE
+            + (preliminaryDataPossible ? ' Preliminary Search Console metrics: Google reported an incomplete-data boundary within or before at least one requested period. Treat decline classifications as provisional until data finalizes.' : ''),
           observed_page_overlap: {
             recent_count: recentPages.size,
             previous_count: previousPages.size,

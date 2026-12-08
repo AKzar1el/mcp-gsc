@@ -10185,6 +10185,54 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('flags content-decay comparisons when provider freshness contradicts either period', async () => {
+    const scenarios = [
+      { recent: '2026-09-07', previous: undefined, empty: false, preliminary: true },
+      { recent: undefined, previous: '2026-08-31', empty: false, preliminary: true },
+      { recent: undefined, previous: '2026-09-01', empty: false, preliminary: false },
+      { recent: '2026-09-07', previous: undefined, empty: true, preliminary: true },
+      { recent: undefined, previous: undefined, empty: false, preliminary: false },
+    ];
+    const originalFetch = globalThis.fetch;
+    try {
+      for (const [index, scenario] of scenarios.entries()) {
+        const server = await createGscMcpServer(
+          workerEnv,
+          { google_id: `decay-freshness-${index}`, email: 'decay-freshness@example.test' },
+          { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+        );
+        const tools = (server as unknown as {
+          _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+        })._registeredTools;
+        const requests: Array<Record<string, unknown>> = [];
+        globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const period = requests.length;
+          requests.push(JSON.parse(String(init?.body)));
+          const boundary = period === 0 ? scenario.recent : scenario.previous;
+          return response({
+            rows: scenario.empty && period === 0 ? [] : [{
+              keys: ['https://example.com/shared'], clicks: period === 0 ? 10 : 50,
+              impressions: period === 0 ? 100 : 500, ctr: 0.1, position: 10,
+            }],
+            ...(boundary ? { metadata: { firstIncompleteDate: boundary } } : {}),
+          });
+        };
+        const result = await tools['insights.content_decay'].handler({
+          site_url: 'sc-domain:example.com', compare_days: 7, end_date: '2026-09-07',
+        }) as { structuredContent: Record<string, unknown> };
+        expect(result.structuredContent.preliminary_data_possible).toBe(scenario.preliminary);
+        expect(String(result.structuredContent.comparison_note).includes('Preliminary')).toBe(scenario.preliminary);
+        expect(result.structuredContent.decay_results).toHaveLength(scenario.empty ? 0 : 1);
+        const pagination = result.structuredContent.pagination as Record<string, Record<string, unknown>>;
+        expect(pagination.recent.first_incomplete_date).toBe(scenario.recent);
+        expect(pagination.previous.first_incomplete_date).toBe(scenario.previous);
+        expect(requests.map((request) => request.endDate)).toEqual(['2026-09-07', '2026-08-31']);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('withholds cross-period analytics and decay comparisons only for contradictory concrete aggregation', async () => {
     const scenarios = [
       { modes: ['byPage', 'byProperty'], empty: false, reject: true },
