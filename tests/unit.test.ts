@@ -3160,6 +3160,15 @@ test('processCannibalization: requires observed impressions and valid average po
   ]);
 });
 
+test('processContentDecay: blank identifiers cannot establish a declining page', () => {
+  const keys = ['', ' \t', 'https://example.com/real'];
+  const previous = keys.map(key => ({ keys: [key], clicks: 50, impressions: 100, ctr: 0.5, position: 3 }));
+  const recent = previous.map(row => ({ ...row, clicks: 5, impressions: 20, ctr: 0.25, position: 9 }));
+  const results = processContentDecay(recent, previous);
+  assert.deepEqual(results.map(row => row.page), ['https://example.com/real']);
+  assert.equal(results[0].click_difference, -45);
+});
+
 test('processContentDecay: identifies page traffic drop and calculates click drop metrics', () => {
   const recentRows = [
     { keys: ['page1'], clicks: 50, impressions: 1000, ctr: 0.05, position: 5 }, // decay (from 100 to 50)

@@ -861,6 +861,13 @@ export interface SearchAnalyticsRow {
 
 export type PositionedSearchAnalyticsRow = SearchAnalyticsRow & { position: number };
 
+/** Require an identified single-dimension row without changing its exact key. */
+export function hasIdentifiedSearchAnalyticsKey(
+  row: SearchAnalyticsRow,
+): row is SearchAnalyticsRow & { keys: [string] } {
+  return row.keys?.length === 1 && row.keys[0].trim() !== '';
+}
+
 /** Stable total ordering for exact provider keys, including distinct Unicode spellings. */
 export function compareExactSearchAnalyticsKeys(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -1881,8 +1888,8 @@ export function processContentDecay(
 ): DecayPageResult[] {
   const recentMap = new Map<string, { clicks: number; impressions: number; position: number | null }>();
   for (const row of recentRows) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    recentMap.set(row.keys![0], {
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    recentMap.set(row.keys[0], {
       clicks: row.clicks,
       impressions: row.impressions,
       position: comparableAveragePosition(row),
@@ -1892,8 +1899,8 @@ export function processContentDecay(
   const decayCandidates: DecayPageResult[] = [];
 
   for (const row of previousRows) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    const page = row.keys![0];
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    const page = row.keys[0];
     const prevClicks = row.clicks;
     const prevImps = row.impressions;
     const prevPos = comparableAveragePosition(row);
@@ -2880,8 +2887,8 @@ export function processPerformanceComparison(
 ): PerformanceComparisonRow[] {
   const mapB = new Map<string, { clicks: number; impressions: number; ctr: number; position: number | null }>();
   for (const row of rowsB) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    mapB.set(searchAnalyticsDimensionIdentity(dimension, row.keys![0]), {
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    mapB.set(searchAnalyticsDimensionIdentity(dimension, row.keys[0]), {
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
@@ -2892,8 +2899,8 @@ export function processPerformanceComparison(
   const comparison: PerformanceComparisonRow[] = [];
 
   for (const row of rowsA) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    const key = row.keys![0];
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    const key = row.keys[0];
     const clicksA = row.clicks;
     const impsA = row.impressions;
     const ctrA = row.ctr;

@@ -8363,10 +8363,14 @@ describe('Worker orchestration', () => {
         const amounts = recent
           ? [['/gaining', 18], ['/declining', 8], ['/stable', 7], ['/recent-only', 90], ['/no-position', 100]] as const
           : [['/gaining', 5], ['/declining', 20], ['/stable', 7], ['/previous-only', 80], ['/no-position', 1]] as const;
-        return response({ rows: amounts.map(([path, clicks]) => ({
+        return response({ rows: [...amounts.map(([path, clicks]) => ({
           keys: [`https://example.com${path}`], clicks, impressions: 200,
           ctr: clicks / 200, position: path === '/no-position' ? undefined : 7,
-        })) });
+        })),
+          { keys: [''], clicks: recent ? 10 : 80, impressions: 200, ctr: recent ? 0.05 : 0.4 },
+          { keys: [' \t'], clicks: recent ? 80 : 10, impressions: 200, ctr: recent ? 0.4 : 0.05 },
+          { keys: [recent ? '  ' : '\t'], clicks: 30, impressions: 200, ctr: 0.15 },
+        ] });
       };
       const analyze = async (min_click_loss?: number) => {
         const result = await registered['insights.content_decay'].handler({
@@ -9251,6 +9255,8 @@ describe('Worker orchestration', () => {
                 ctr: 0.067,
                 position: 9,
               },
+              { keys: [''], clicks: body.startDate === '2026-09-01' ? 100 : 10, impressions: 200, ctr: 0.05 },
+              { keys: [body.startDate === '2026-09-01' ? ' \t' : '  '], clicks: 50, impressions: 200, ctr: 0.25 },
               ...(body.startDate === '2026-09-01'
                 ? [
                     { keys: ['not-comparable'], clicks: 2, impressions: 30, ctr: 0.067, position: 0.5 },
@@ -9347,6 +9353,7 @@ describe('Worker orchestration', () => {
         sample_limit: 3,
       });
       expect(result.structuredContent.observed_dimension_overlap.note).toContain('not zero');
+      expect(result.structuredContent.comparison_note).toContain('whitespace-only keys are excluded');
       expect(result.structuredContent.observed_dimension_overlap.period_a_only_samples).toEqual([
         { key: 'highest only', clicks: 7, impressions: 80, ctr: 0.0875, position: null },
         { key: 'not-comparable', clicks: 2, impressions: 30, ctr: 0.067, position: null },

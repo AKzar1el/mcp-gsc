@@ -2,6 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { processPerformanceComparison } from '../src/google';
 
+test('comparison excludes blank identifiers while preserving exact nonblank query keys', () => {
+  const keys = ['', ' \t', ' exact ', 'exact'];
+  const rows = keys.map(key => ({ keys: [key], clicks: 20, impressions: 100, ctr: 0.2 }));
+  const baseline = rows.map(row => ({ ...row, clicks: 10, ctr: 0.1 }));
+  for (const [a, b] of [[rows, baseline], [baseline, rows]]) {
+    const compared = processPerformanceComparison(a, b);
+    assert.deepEqual(compared.map(row => row.key), [' exact ', 'exact']);
+    assert.ok(compared.every(row => Math.abs(row.diff.clicks) === 10));
+  }
+});
+
 test('performance comparison orders distinct collation-equivalent keys independently of source order', () => {
   const composed = '\u00e9';
   const decomposed = 'e\u0301';

@@ -22,6 +22,7 @@ import {
   querySearchAnalyticsPaginated,
   assertComparableSearchAnalyticsAggregation,
   compareExactSearchAnalyticsKeys,
+  hasIdentifiedSearchAnalyticsKey,
   searchAnalyticsDimensionIdentity,
   addSite,
   deleteSite,
@@ -869,7 +870,7 @@ const SEARCH_VISIBLE_PAGES_NOTE =
 const DRILLDOWN_POSITION_NOTE = ' Average position requires positive observed impressions and a recorded value of at least one; otherwise it is null.';
 
 const COMMON_RETURNED_ROWS_COMPARISON_NOTE =
-  'Comparisons use only dimension keys returned in both period responses. A key missing from one Search Analytics response is not treated as zero because Google does not guarantee every data row.';
+  'Comparisons use only identified dimension keys returned in both period responses. Empty or whitespace-only keys are excluded from comparisons, overlap counts, samples and derived totals. A key missing from one Search Analytics response is not treated as zero because Google does not guarantee every data row.';
 
 const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
   site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA.describe(
@@ -4004,22 +4005,15 @@ class GscMcpRuntime {
         // Both sources are already scoped at Google and checked by
         // querySearchAnalytics. Local Unicode case folding can disagree with
         // Google's matching and silently discard observed pages.
-        const decayResults = processContentDecay(
-          recentSource.rows,
-          previousSource.rows,
-        );
-        const observedPages = (rows: typeof recentSource.rows) => new Set(
-          rows.filter((row) => row.keys?.[0])
-            .map((row) => row.keys![0]),
-        );
-        const recentPages = observedPages(recentSource.rows);
-        const previousPages = observedPages(previousSource.rows);
+        const recentRows = recentSource.rows.filter(hasIdentifiedSearchAnalyticsKey);
+        const previousRows = previousSource.rows.filter(hasIdentifiedSearchAnalyticsKey);
+        const decayResults = processContentDecay(recentRows, previousRows);
+        const recentPages = new Set(recentRows.map((row) => row.keys[0]));
+        const previousPages = new Set(previousRows.map((row) => row.keys[0]));
         const comparableCount = [...recentPages].filter((page) => previousPages.has(page)).length;
-        const recentClicksByPage = new Map(recentSource.rows
-          .filter((row) => row.keys?.[0])
-          .map((row) => [row.keys![0], row.clicks] as const));
-        const observedGains = previousSource.rows.reduce((summary, row) => {
-          if (!row.keys?.[0]) return summary;
+        const recentClicksByPage = new Map(recentRows
+          .map((row) => [row.keys[0], row.clicks] as const));
+        const observedGains = previousRows.reduce((summary, row) => {
           const recentClicks = recentClicksByPage.get(row.keys[0]);
           if (recentClicks !== undefined && recentClicks > row.clicks) {
             summary.clicks += recentClicks - row.clicks;
@@ -4063,7 +4057,7 @@ class GscMcpRuntime {
             comparable_count: comparableCount,
             recent_only_count: recentPages.size - comparableCount,
             previous_only_count: previousPages.size - comparableCount,
-            note: 'Counts refer to distinct page URLs returned in each Google response, even when optional average position is absent. An absent page row is not evidence of zero traffic, and no unmatched page is classified as decay.',
+            note: 'Counts refer to distinct nonblank page identifiers returned in each Google response, even when optional average position is absent. An absent page row is not evidence of zero traffic, and no unmatched page is classified as decay.',
           },
           decay_count: decayResults.filter(
             (result) => result.classification === 'likely_decay',
@@ -4533,7 +4527,9 @@ class GscMcpRuntime {
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
         assertComparableSearchAnalyticsAggregation(sourceA, sourceB);
-        const allComparisons = processPerformanceComparison(sourceA.rows, sourceB.rows, dimension);
+        const rowsA = sourceA.rows.filter(hasIdentifiedSearchAnalyticsKey);
+        const rowsB = sourceB.rows.filter(hasIdentifiedSearchAnalyticsKey);
+        const allComparisons = processPerformanceComparison(rowsA, rowsB, dimension);
         const dailyBasis = sort_by === 'absolute_daily_click_change'
           || sort_by === 'absolute_daily_impression_change';
         const comparison = click_change_direction === 'all' && impression_change_direction === 'all'
@@ -4611,29 +4607,27 @@ class GscMcpRuntime {
             || compareExactSearchAnalyticsKeys(a.key, b.key));
         }
         const keyIdentity = (key: string) => searchAnalyticsDimensionIdentity(dimension, key);
-        const observedKeys = (rows: typeof sourceA.rows) => new Set(
-          rows.filter((row) => (row.keys?.length ?? 0) > 0)
-            .map((row) => keyIdentity(row.keys![0])),
+        const observedKeys = (rows: typeof rowsA) => new Set(
+          rows.map((row) => keyIdentity(row.keys[0])),
         );
-        const keysA = observedKeys(sourceA.rows);
-        const keysB = observedKeys(sourceB.rows);
+        const keysA = observedKeys(rowsA);
+        const keysB = observedKeys(rowsB);
         const commonCount = [...keysA].filter((key) => keysB.has(key)).length;
-        const sampleObservedOnly = (rows: typeof sourceA.rows, otherKeys: ReadonlySet<string>) => {
+        const sampleObservedOnly = (rows: typeof rowsA, otherKeys: ReadonlySet<string>) => {
           const seen = new Set<string>();
           return rows
-            .filter((row) => row.keys !== undefined && row.keys.length > 0
-              && !otherKeys.has(keyIdentity(row.keys[0])))
+            .filter((row) => !otherKeys.has(keyIdentity(row.keys[0])))
             .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks
-              || compareExactSearchAnalyticsKeys(a.keys![0], b.keys![0]))
+              || compareExactSearchAnalyticsKeys(a.keys[0], b.keys[0]))
             .filter((row) => {
-              const key = keyIdentity(row.keys![0]);
+              const key = keyIdentity(row.keys[0]);
               if (seen.has(key)) return false;
               seen.add(key);
               return true;
             })
             .slice(0, observed_only_sample_limit)
             .map((row) => ({
-              key: row.keys![0], clicks: row.clicks, impressions: row.impressions,
+              key: row.keys[0], clicks: row.clicks, impressions: row.impressions,
               ctr: row.ctr, position: comparableAveragePosition(row),
             }));
         };
@@ -4695,9 +4689,9 @@ class GscMcpRuntime {
             period_a_only_count: keysA.size - commonCount,
             period_b_only_count: keysB.size - commonCount,
             sample_limit: observed_only_sample_limit,
-            period_a_only_samples: sampleObservedOnly(sourceA.rows, keysB),
-            period_b_only_samples: sampleObservedOnly(sourceB.rows, keysA),
-            note: `Counts reflect distinct returned dimension keys, including rows without average position. Each sample lists up to ${observed_only_sample_limit} one-period-only keys ranked by observed impressions, not an exhaustive list. Missing rows are not zero traffic or proof that a key appeared/disappeared; one-period-only keys are not compared. Sample positions require positive observed impressions and a recorded position of at least one on a supported surface.`,
+            period_a_only_samples: sampleObservedOnly(rowsA, keysB),
+            period_b_only_samples: sampleObservedOnly(rowsB, keysA),
+            note: `Counts reflect distinct nonblank returned dimension keys, including rows without average position. Each sample lists up to ${observed_only_sample_limit} one-period-only keys ranked by observed impressions, not an exhaustive list. Missing rows are not zero traffic or proof that a key appeared/disappeared; one-period-only keys are not compared. Sample positions require positive observed impressions and a recorded position of at least one on a supported surface.`,
           },
           data_state,
           preliminary_data_possible: data_state !== 'final',
