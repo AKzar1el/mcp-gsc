@@ -1298,6 +1298,9 @@ test('weekly digest prioritizes material aggregate losses over isolated gains', 
       assert.match(action, /100 to 10 clicks/);
       assert.match(action, /does not establish the cause/);
       assert.doesNotMatch(action, /Your average Search Console position improved|One of your queries is gaining clicks/);
+      assert.match(digest, /### Site-level changes/);
+      assert.match(digest, /fewer search impressions this week \(-90%\)/i);
+      assert.match(digest, /available query rows do not establish which queries drove the change/);
       if (withRisingQuery) assert.match(digest, /Searches gaining traction/);
     } finally {
       restoreFetch();

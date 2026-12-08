@@ -792,6 +792,36 @@ function renderMarkdown(data: {
     movers.falling.length > 0 ||
     movers.newImpressions.length > 0;
 
+  // A bounded query mover can coexist with an opposite aggregate trend.
+  // Report material changes independently, before the individual query examples.
+  const siteImpressionsChangePct = percentageChangeOrNull(
+    currentTotals.impressions,
+    prevTotals.impressions,
+  );
+  const siteClicksChangePct = percentageChangeOrNull(
+    currentTotals.clicks,
+    prevTotals.clicks,
+  );
+  const sitePositionDelta = currentTotals.position !== null && prevTotals.position !== null
+    && currentTotals.position > 0 && prevTotals.position > 0
+    ? currentTotals.position - prevTotals.position
+    : null;
+  const siteHadBigMove =
+    siteImpressionsChangePct === null ||
+    siteClicksChangePct === null ||
+    Math.abs(siteImpressionsChangePct) >= 25 ||
+    Math.abs(siteClicksChangePct) >= 25 ||
+    (sitePositionDelta !== null && Math.abs(sitePositionDelta) >= 3);
+
+  if (siteHadBigMove) {
+    lines.push('### Site-level changes');
+    lines.push('');
+    lines.push(
+      `Your overall numbers moved this week, but the available query rows do not establish which queries drove the change. ${describeSiteLevelMove(siteImpressionsChangePct, siteClicksChangePct, sitePositionDelta)}`,
+    );
+    lines.push('');
+  }
+
   if (movers.rising.length > 0) {
     lines.push('### Searches gaining traction');
     lines.push('');
@@ -825,35 +855,8 @@ function renderMarkdown(data: {
     lines.push('');
   }
 
-  if (!hasAnyMovers) {
-    const siteImpressionsChangePct = percentageChangeOrNull(
-      currentTotals.impressions,
-      prevTotals.impressions,
-    );
-    const siteClicksChangePct = percentageChangeOrNull(
-      currentTotals.clicks,
-      prevTotals.clicks,
-    );
-    const sitePositionDelta = currentTotals.position !== null && prevTotals.position !== null
-      && currentTotals.position > 0 && prevTotals.position > 0
-      ? currentTotals.position - prevTotals.position
-      : null;
-
-    const siteHadBigMove =
-      siteImpressionsChangePct === null ||
-      siteClicksChangePct === null ||
-      Math.abs(siteImpressionsChangePct) >= 25 ||
-      Math.abs(siteClicksChangePct) >= 25 ||
-      (sitePositionDelta !== null && Math.abs(sitePositionDelta) >= 3);
-
-    if (siteHadBigMove) {
-      lines.push('### Site-level changes');
-      lines.push('');
-      lines.push(
-        `Your overall numbers moved this week, but the available query rows do not establish which queries drove the change. ${describeSiteLevelMove(siteImpressionsChangePct, siteClicksChangePct, sitePositionDelta)}`,
-      );
-      lines.push('');
-    } else if (observedQueryOverlap.commonNonOperator === 0) {
+  if (!hasAnyMovers && !siteHadBigMove) {
+    if (observedQueryOverlap.commonNonOperator === 0) {
       lines.push('### Query trends not comparable');
       lines.push('Aggregate changes are below the report thresholds, but the bounded query results have no shared non-operator queries. Stability of individual query performance cannot be established from these samples.');
       lines.push('');
