@@ -248,6 +248,33 @@ test('sitemaps.list rejects entries missing a valid path', async () => {
   );
 });
 
+test('sitemaps.list rejects paths that cannot be used as sitemap resource identifiers', async () => {
+  for (const path of [
+    'sitemap.xml',
+    'ftp://example.org/sitemap.xml',
+    'javascript:alert(1)',
+    'https://user@example.org/sitemap.xml',
+    'https://example.org/sitemap.xml#fragment',
+    'https://example.org/news sitemap.xml',
+    'https://example.org\\sitemap.xml',
+  ]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse({ sitemap: [{ path }] }), () => listSitemaps('offline-token', SITE)),
+      /sitemaps\.list response contains invalid sitemap data/,
+      path,
+    );
+  }
+});
+
+test('sitemaps.list preserves exact valid cross-site sitemap paths', async () => {
+  const entries = [
+    { path: 'https://feeds.example.net/News%20Sitemap.xml?part=1', errors: '0' },
+    { path: 'https://feeds.example.net/news%20sitemap.xml?part=1', errors: '1' },
+  ];
+  const result = await withMockFetch(() => jsonResponse({ sitemap: entries }), () => listSitemaps('offline-token', SITE));
+  assert.deepEqual(result, entries);
+});
+
 test('sitemaps.list rejects malformed nested content metadata', async () => {
   await assert.rejects(
     withMockFetch(
