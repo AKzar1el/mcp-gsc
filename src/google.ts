@@ -315,7 +315,7 @@ async function fetchGoogleRead(
   beforeRetry?: () => Promise<void>,
 ): Promise<Response> {
   let lastNetworkError: unknown;
-  let retryFollowsProviderQuota = false;
+  let providerQuotaObserved = false;
 
   for (let attempt = 1; attempt <= GOOGLE_READ_MAX_ATTEMPTS; attempt += 1) {
     // The caller must reserve quota before a second or later upstream attempt.
@@ -324,9 +324,9 @@ async function fetchGoogleRead(
       try {
         await beforeRetry?.();
       } catch (error) {
-        // A denied retry must not hide an immediately preceding provider quota
-        // response from batch callers. Ordinary transient failures stay scoped.
-        if (retryFollowsProviderQuota && !isAbortError(error) &&
+        // A denied retry must not hide quota evidence from any earlier attempt.
+        // An intervening transient failure does not establish quota recovery.
+        if (providerQuotaObserved && !isAbortError(error) &&
             !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
           const message = error instanceof Error ? error.message : 'Google read retry reservation failed.';
           throw new GoogleReadQuotaRetryDeniedError(
@@ -337,7 +337,6 @@ async function fetchGoogleRead(
         throw error;
       }
     }
-    retryFollowsProviderQuota = false;
     try {
       const providerResponse = await fetch(url, init);
       const { response, retryable } = await classifyGoogleReadResponse(providerResponse);
@@ -348,7 +347,7 @@ async function fetchGoogleRead(
       const delayMs = googleReadRetryDelayMs(response, attempt);
       if (delayMs === null) return response;
       // Only quota/rate-limit HTTP 403 responses reach the retry branch.
-      retryFollowsProviderQuota = response.status === 429 || response.status === 403;
+      providerQuotaObserved ||= response.status === 429 || response.status === 403;
       try {
         await response.body?.cancel();
       } catch {

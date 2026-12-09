@@ -1804,6 +1804,45 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  { status: 429, body: 'rate limited', stops: true },
+  { status: 403, body: JSON.stringify({ error: { errors: [{ reason: 'userRateLimitExceeded' }] } }), stops: true },
+  { status: 503, body: 'unavailable', stops: false },
+]) {
+  test(`inspectUrlsSequentially: retains HTTP ${scenario.status} evidence across a transient retry before reservation denial`, async () => {
+    const urls = ['https://example.com/first', 'https://example.com/second'];
+    let reservations = 0;
+    let firstAttempts = 0;
+    const { result, calls } = await withMockFetch(
+      (_url, init) => {
+        const inspected = JSON.parse(String(init?.body)).inspectionUrl as string;
+        if (inspected !== urls[0]) return json(200, { inspectionResult: { inspected } });
+        firstAttempts += 1;
+        return new Response(firstAttempts === 1 ? scenario.body : 'unavailable', {
+          status: firstAttempts === 1 ? scenario.status : 503,
+          headers: { 'retry-after': '0' },
+        });
+      },
+      () => inspectUrlsSequentially('at', 'https://example.com/', urls, undefined, async () => {
+        reservations += 1;
+        if (reservations === 2) throw new Error('URL Inspection retry budget exhausted.');
+      }),
+    );
+    assert.equal(reservations, 2);
+    assert.equal(firstAttempts, 2);
+    assert.equal(calls.length, scenario.stops ? 2 : 3);
+    assert.deepEqual(result.map((entry) => entry.inspectionUrl), urls);
+    assert.match(result[0]?.error ?? '', /URL Inspection retry budget exhausted/);
+    if (scenario.stops) {
+      assert.match(result[0]?.error ?? '', /Google reported a quota or rate-limit error/);
+      assert.match(result[1]?.error ?? '', /Not inspected because Google URL Inspection reported a quota/);
+      assert.equal(result[1]?.inspectionResult, undefined);
+    } else {
+      assert.deepEqual(result[1]?.inspectionResult, { inspected: urls[1] });
+    }
+  });
+}
+
 test('summarizeUrlInspectionIndexStatus: exposes provider index-state evidence without changing the raw result', () => {
   const inspectionResult = {
     indexStatusResult: {
