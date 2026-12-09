@@ -307,13 +307,18 @@ function isAbortError(error: unknown): boolean {
     'name' in error && error.name === 'AbortError';
 }
 
-class GoogleReadQuotaRetryDeniedError extends Error {}
+class GoogleReadUnresolvedQuotaError extends Error {}
+
+interface GoogleReadResult {
+  response: Response;
+  providerQuotaObserved: boolean;
+}
 
 async function fetchGoogleRead(
   url: string,
   init?: RequestInit,
   beforeRetry?: () => Promise<void>,
-): Promise<Response> {
+): Promise<GoogleReadResult> {
   let lastNetworkError: unknown;
   let providerQuotaObserved = false;
 
@@ -329,7 +334,7 @@ async function fetchGoogleRead(
         if (providerQuotaObserved && !isAbortError(error) &&
             !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
           const message = error instanceof Error ? error.message : 'Google read retry reservation failed.';
-          throw new GoogleReadQuotaRetryDeniedError(
+          throw new GoogleReadUnresolvedQuotaError(
             `${message} Google reported a quota or rate-limit error before the retry was denied.`,
             { cause: error },
           );
@@ -341,11 +346,11 @@ async function fetchGoogleRead(
       const providerResponse = await fetch(url, init);
       const { response, retryable } = await classifyGoogleReadResponse(providerResponse);
       if (!retryable || attempt === GOOGLE_READ_MAX_ATTEMPTS) {
-        return response;
+        return { response, providerQuotaObserved };
       }
 
       const delayMs = googleReadRetryDelayMs(response, attempt);
-      if (delayMs === null) return response;
+      if (delayMs === null) return { response, providerQuotaObserved };
       // Only quota/rate-limit HTTP 403 responses reach the retry branch.
       providerQuotaObserved ||= response.status === 429 || response.status === 403;
       try {
@@ -359,7 +364,17 @@ async function fetchGoogleRead(
       // request wastes time and charges additional shared quota reservations.
       if (isAbortError(error) || init?.signal?.aborted) throw error;
       lastNetworkError = error;
-      if (attempt === GOOGLE_READ_MAX_ATTEMPTS) throw error;
+      if (attempt === GOOGLE_READ_MAX_ATTEMPTS) {
+        if (providerQuotaObserved &&
+            !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
+          const message = error instanceof Error ? error.message : 'Google read failed after network retries.';
+          throw new GoogleReadUnresolvedQuotaError(
+            `${message} Google reported a quota or rate-limit error before the retry chain failed.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
       const delayMs = Math.min(
         GOOGLE_READ_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
         GOOGLE_READ_MAX_DELAY_MS,
@@ -414,7 +429,7 @@ export interface GoogleUserInfo {
 export async function fetchGoogleUserInfo(
   accessToken: string,
 ): Promise<GoogleUserInfo> {
-  const resp = await fetchGoogleRead(GOOGLE_USERINFO_URL, {
+  const { response: resp } = await fetchGoogleRead(GOOGLE_USERINFO_URL, {
     headers: { authorization: `Bearer ${accessToken}` },
   });
   if (!resp.ok) {
@@ -572,7 +587,7 @@ export async function listSites(
   accessToken: string,
   beforeRetry?: () => Promise<void>,
 ): Promise<SiteEntry[]> {
-  const resp = await fetchGoogleRead('https://www.googleapis.com/webmasters/v3/sites', {
+  const { response: resp } = await fetchGoogleRead('https://www.googleapis.com/webmasters/v3/sites', {
     headers: { authorization: `Bearer ${accessToken}` },
   }, beforeRetry);
   if (resp.status === 401) {
@@ -608,7 +623,7 @@ export async function getSite(
   beforeRetry?: () => Promise<void>,
 ): Promise<SiteEntry> {
   const encoded = encodeURIComponent(siteUrl);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -1049,7 +1064,7 @@ export async function inspectUrl(
     siteUrl,
   };
   if (languageCode) body.languageCode = languageCode;
-  const resp = await fetchGoogleRead(
+  const { response: resp, providerQuotaObserved } = await fetchGoogleRead(
     'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',
     {
       method: 'POST',
@@ -1066,7 +1081,15 @@ export async function inspectUrl(
   }
   if (!resp.ok) {
     const text = await readBoundedGoogleError(resp);
-    throw new Error(`URL inspection failed: ${resp.status} ${text}`);
+    const message = `URL inspection failed: ${resp.status} ${text}`;
+    // A terminal transient HTTP failure is not evidence that an earlier quota
+    // rejection has recovered. Keep the final status and diagnostic intact.
+    if (providerQuotaObserved && resp.status !== 429 && GOOGLE_READ_RETRYABLE_STATUSES.has(resp.status)) {
+      throw new GoogleReadUnresolvedQuotaError(
+        `${message} Google reported a quota or rate-limit error before the retry chain failed.`,
+      );
+    }
+    throw new Error(message);
   }
   const data = asUnknownRecord(await readBoundedGoogleSuccessJson<unknown>(resp, 'URL Inspection'));
   const inspectionResult = data?.inspectionResult;
@@ -1204,7 +1227,7 @@ export async function inspectUrlsSequentially(
             (reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason) ||
               reason === 'quotaExceeded' || reason === 'QUOTA_EXCEEDED' || reason === 'RATE_LIMIT_EXCEEDED',
           ));
-      if (error instanceof GoogleReadQuotaRetryDeniedError ||
+      if (error instanceof GoogleReadUnresolvedQuotaError ||
           /^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
         quotaExhausted = true;
       }
@@ -1308,7 +1331,7 @@ export async function listSitemaps(
   const query = sitemapIndex
     ? `?sitemapIndex=${encodeURIComponent(sitemapIndex)}`
     : '';
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}/sitemaps${query}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -1338,7 +1361,7 @@ export async function querySearchAnalytics(
 ): Promise<SearchAnalyticsResponse> {
   assertSearchAnalyticsQueryCompatible(body);
   const encoded = encodeURIComponent(siteUrl);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}/searchAnalytics/query`,
     {
       method: 'POST',
@@ -1705,7 +1728,7 @@ export async function getSitemap(
 ): Promise<SitemapEntry> {
   const encodedSite = encodeURIComponent(siteUrl);
   const encodedFeed = encodeURIComponent(feedpath);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/sitemaps/${encodedFeed}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -2899,7 +2922,7 @@ export async function getIndexingNotificationMetadata(
   );
   endpoint.searchParams.set('url', url);
 
-  const resp = await fetchGoogleRead(endpoint.toString(), {
+  const { response: resp } = await fetchGoogleRead(endpoint.toString(), {
     headers: { authorization: `Bearer ${accessToken}` },
   }, beforeRetry);
   if (resp.status === 401) {

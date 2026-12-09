@@ -1843,6 +1843,61 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  { initialStatus: 429, finalStatus: 503, attempts: 3, stops: true },
+  { initialStatus: 403, finalStatus: 503, attempts: 3, stops: true },
+  { initialStatus: 429, finalStatus: 503, attempts: 2, stops: true },
+  { initialStatus: 503, finalStatus: 503, attempts: 3, stops: false },
+  { initialStatus: 429, finalStatus: 200, attempts: 3, stops: false },
+  { initialStatus: 429, finalStatus: 'network', attempts: 3, stops: true },
+] as const) {
+  test(`inspectUrlsSequentially: ${scenario.initialStatus} then ${scenario.finalStatus} after ${scenario.attempts} attempts preserves unresolved quota evidence`, async () => {
+    const urls = ['https://example.com/first', 'https://example.com/second'];
+    let reservations = 0;
+    let firstAttempts = 0;
+    const { result, calls } = await withMockFetch(
+      (_url, init) => {
+        const inspected = JSON.parse(String(init?.body)).inspectionUrl as string;
+        if (inspected !== urls[0]) return json(200, { inspectionResult: { inspected } });
+        firstAttempts += 1;
+        if (firstAttempts === 1) {
+          return new Response(JSON.stringify({ error: { errors: [{ reason: 'userRateLimitExceeded' }] } }), {
+            status: scenario.initialStatus, headers: { 'retry-after': '0' },
+          });
+        }
+        if (firstAttempts === scenario.attempts) {
+          if (scenario.finalStatus === 'network') throw new Error('terminal network failure');
+          if (scenario.finalStatus === 200) return json(200, { inspectionResult: { inspected } });
+          return new Response('terminal unavailable', {
+            status: scenario.finalStatus, headers: { 'retry-after': scenario.attempts === 2 ? '60' : '0' },
+          });
+        }
+        return new Response('intermediate unavailable', { status: 503, headers: { 'retry-after': '0' } });
+      },
+      () => inspectUrlsSequentially('at', 'https://example.com/', urls, undefined, async () => {
+        reservations += 1;
+      }),
+    );
+    assert.equal(firstAttempts, scenario.attempts);
+    assert.equal(reservations, scenario.attempts - 1);
+    assert.equal(calls.length, scenario.attempts + (scenario.stops ? 0 : 1));
+    assert.deepEqual(result.map((entry) => entry.inspectionUrl), urls);
+    if (scenario.finalStatus === 200) {
+      assert.deepEqual(result[0]?.inspectionResult, { inspected: urls[0] });
+    } else {
+      assert.match(result[0]?.error ?? '', scenario.finalStatus === 'network'
+        ? /terminal network failure/
+        : /URL inspection failed: 503 terminal unavailable/);
+    }
+    if (scenario.stops) {
+      assert.match(result[0]?.error ?? '', /Google reported a quota or rate-limit error/);
+      assert.match(result[1]?.error ?? '', /Not inspected because Google URL Inspection reported a quota/);
+    } else {
+      assert.deepEqual(result[1]?.inspectionResult, { inspected: urls[1] });
+    }
+  });
+}
+
 test('summarizeUrlInspectionIndexStatus: exposes provider index-state evidence without changing the raw result', () => {
   const inspectionResult = {
     indexStatusResult: {
