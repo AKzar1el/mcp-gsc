@@ -633,11 +633,15 @@ test('Indexing publish preserves valid wrapped metadata and future fields', asyn
   ), receipt);
 });
 
-test('Indexing publish acknowledges HTTP success without trusting mismatched receipt URLs or retrying', async () => {
+test('Indexing publish acknowledges HTTP success without trusting mismatched receipt identities or retrying', async () => {
   const other = 'https://example.org/other';
   for (const [publish, type] of [[requestIndexing, 'URL_UPDATED'], [requestIndexingRemoval, 'URL_DELETED']] as const) {
+    const oppositeType = type === 'URL_UPDATED' ? 'URL_DELETED' : 'URL_UPDATED';
     const cases = [
       { url: other, type },
+      { url: URL, type: oppositeType },
+      { url: URL, type: 'FUTURE_TYPE' },
+      { url: URL, type: oppositeType, urlNotificationMetadata: { url: URL } },
       { urlNotificationMetadata: { url: other } },
       { urlNotificationMetadata: { url: URL, latestUpdate: { url: other } } },
       { urlNotificationMetadata: { latestRemove: { url: other } } },

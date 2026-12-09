@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run multi-URL Search Console inspections sequentially instead of three at a time, preserving per-URL safety-budget accounting and stopping immediately on access revocation.
 
 ### Fixed
+- Treat a successful Indexing API publish receipt with a conflicting or unrecognized direct notification type as unverified, without retrying the write or changing valid wrapped metadata handling.
 - Stabilize tied paginated insight and performance comparison rankings, including distinct Unicode query and page spellings, using exact-key ordering rather than locale-dependent collation.
 - Reject impossible HTTP-date values in Google Retry-After headers, preserving bounded retry backoff and correct RFC 850 year resolution across century boundaries.
 - Stop immediate Search Analytics retries when a 403 or 429 explicitly identifies the load quota, even if a generic transient rate-limit reason is also present; preserve recovery guidance and ordinary transient retries.

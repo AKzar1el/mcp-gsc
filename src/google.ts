@@ -2852,10 +2852,15 @@ async function publishIndexingNotification(
   if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
     return unverifiedReceipt;
   }
+  // An explicit direct notification type must identify this exact write,
+  // even when a wrapped metadata object is also present.
+  if (root?.type != null && root.type !== type) {
+    return unverifiedReceipt;
+  }
   // Preserve the direct UrlNotification shape accepted by existing clients.
   const directNotification = root &&
     typeof root.url === 'string' && root.url.trim().length > 0 &&
-    typeof root.type === 'string' && root.type.trim().length > 0 &&
+    root.type === type &&
     (root.notifyTime == null || typeof root.notifyTime === 'string');
   if (directNotification) return receipt;
   if (metadata &&
