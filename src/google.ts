@@ -4,6 +4,7 @@ import {
   type GscAccessMode,
 } from './access-mode';
 import { isValidCalendarDate } from './date-validation';
+import { SITEMAP_URL_SCHEMA } from './sitemap-url-schema';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -1257,7 +1258,9 @@ export interface SitemapEntry {
 
 function isSitemapEntry(value: unknown): value is SitemapEntry {
   const entry = asUnknownRecord(value);
-  if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) {
+  // Provider paths must be usable as exact sitemap resource identifiers in
+  // subsequent MCP reads; never repair or normalize a returned URL.
+  if (!entry || !SITEMAP_URL_SCHEMA.safeParse(entry.path).success) {
     return false;
   }
   for (const field of ['lastSubmitted', 'lastDownloaded']) {
