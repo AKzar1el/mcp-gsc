@@ -3440,7 +3440,9 @@ describe('Worker orchestration', () => {
       permissionLevel: 'siteOwner',
     }));
     try {
-      globalThis.fetch = async () => response({ siteEntry: properties });
+      globalThis.fetch = async () => response({ siteEntry: [
+        properties[0], properties[44], ...properties, properties[50], properties[144],
+      ] });
       const first = await handler({ limit: 50 });
       const second = await handler({ start_row: 50, limit: 50 });
       const last = await handler({ start_row: 100, limit: 50 });
@@ -3453,10 +3455,22 @@ describe('Worker orchestration', () => {
       });
       expect(first.structuredContent.sites[0].siteUrl).toBe('sc-domain:site-000.example');
       expect(second.structuredContent.sites[0].siteUrl).toBe('sc-domain:site-050.example');
+      expect([...first.structuredContent.sites, ...second.structuredContent.sites, ...last.structuredContent.sites]
+        .map((site) => site.siteUrl)).toEqual(properties.map((site) => site.siteUrl).sort());
       expect(JSON.parse(first.content[0].text)).toEqual(first.structuredContent.sites);
       expect(JSON.parse(first.content[1].text)).toEqual({
         result_page: first.structuredContent.result_page,
       });
+      globalThis.fetch = async () => response({ siteEntry: [
+        { siteUrl: 'https://example.com/Docs/', permissionLevel: 'siteOwner' },
+        { siteUrl: 'https://example.com/docs/', permissionLevel: 'siteFullUser' },
+        { siteUrl: 'https://example.com/Docs/', permissionLevel: 'siteOwner' },
+      ] });
+      const exact = await handler({ limit: 50 });
+      expect(exact.structuredContent.sites.map((site) => site.siteUrl)).toEqual([
+        'https://example.com/Docs/', 'https://example.com/docs/',
+      ]);
+      expect(exact.structuredContent.result_page.total_count).toBe(2);
       const largeProperties = Array.from({ length: 90 }, (_, i) => ({
         siteUrl: `sc-domain:site-${String(i).padStart(3, '0')}-${'x'.repeat(1100)}.example`,
         permissionLevel: 'siteOwner',

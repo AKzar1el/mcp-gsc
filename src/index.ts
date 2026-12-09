@@ -2724,7 +2724,7 @@ class GscMcpRuntime {
       {
         title: 'List Search Console properties',
         description:
-          "List the Google Search Console properties (sites) the connected Google account has access to, ordered by siteUrl. Each entry preserves Google's siteUrl and permissionLevel, derives verification_state plus owner, and adds api_identifier_kind plus mcp_site_url_accepted. The response is bounded by limit/start_row and encoded bytes; follow result_page.next_start_row while has_more is true. The first text content remains a JSON array for older clients; structuredContent.result_page contains continuation metadata. Treat verification_state='unverified' as not ready for normal property-scoped workflows; owner=true is required for restricted Indexing API workflows. Undocumented platform-property identifiers are preserved but marked unsupported.",
+          "List the Google Search Console properties (sites) the connected Google account has access to, ordered by siteUrl, with one entry per exact property identifier. Each entry preserves Google's siteUrl and permissionLevel, derives verification_state plus owner, and adds api_identifier_kind plus mcp_site_url_accepted. The response is bounded by limit/start_row and encoded bytes; follow result_page.next_start_row while has_more is true. The first text content remains a JSON array for older clients; structuredContent.result_page contains continuation metadata. Treat verification_state='unverified' as not ready for normal property-scoped workflows; owner=true is required for restricted Indexing API workflows. Undocumented platform-property identifiers are preserved but marked unsupported.",
         inputSchema: {
           start_row: RESULT_START_ROW_SCHEMA,
           limit: COLLECTION_LIST_LIMIT_SCHEMA,
@@ -2737,10 +2737,18 @@ class GscMcpRuntime {
         const rateLimitError = await this.rateLimitError(googleId, 'sites.list');
         if (rateLimitError) return rateLimitError;
         const accessToken = await this.getAccessToken(googleId);
-        const sites = (await listSites(
+        const entries = await listSites(
           accessToken,
           () => this.reserveMetadataReadRetry(googleId),
-        )).map((site) => {
+        );
+        // listSites rejects conflicting permissions. Collapse repeated exact
+        // identifiers before sorting and paging, without normalizing URLs.
+        const seen = new Set<string>();
+        const sites = entries.filter((site) => {
+          if (seen.has(site.siteUrl)) return false;
+          seen.add(site.siteUrl);
+          return true;
+        }).map((site) => {
           const apiIdentifierKind = classifySearchConsolePropertyIdentifier(site.siteUrl);
           const mcpSiteUrlAccepted = apiIdentifierKind !== 'undocumented';
           return {
