@@ -200,7 +200,14 @@ async function readGoogleErrorDiagnostic(response: Response): Promise<{ text: st
 }
 
 async function readBoundedGoogleError(response: Response): Promise<string> {
-  return (await readGoogleErrorDiagnostic(response)).text;
+  try {
+    return (await readGoogleErrorDiagnostic(response)).text;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    // The caller already has an HTTP rejection; a failed diagnostic must not
+    // turn it into an ambiguous transport failure, particularly for writes.
+    return '[Google error body unavailable]';
+  }
 }
 
 async function classifyGoogleReadResponse(

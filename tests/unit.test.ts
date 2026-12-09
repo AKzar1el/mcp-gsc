@@ -1365,6 +1365,47 @@ test('listSites: propagates cancellation while reading a quota response', async 
   assert.equal(calls.length, 1);
 });
 
+for (const status of [400, 503]) {
+  test(`listSites: preserves HTTP ${status} when the final error body fails`, async () => {
+    let reservations = 0;
+    const { calls } = await withMockFetch(
+      () => new Response(new ReadableStream({
+        start(controller) { controller.error(new TypeError('response stream disconnected')); },
+      }), { status, headers: { 'retry-after': '60' } }),
+      () => assert.rejects(
+        listSites('at', async () => { reservations += 1; }),
+        new RegExp(`List sites failed: ${status} \\[Google error body unavailable\\]`),
+      ),
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(reservations, 0);
+  });
+}
+
+test('submitSitemap: preserves provider rejection when the error body fails without retrying', async () => {
+  const { calls } = await withMockFetch(
+    () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('response stream disconnected')); },
+    }), { status: 429 }),
+    () => assert.rejects(
+      submitSitemap('at', 'sc-domain:example.com', 'https://example.com/sitemap.xml'),
+      /Submit sitemap failed: 429 \[Google error body unavailable\]/,
+    ),
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init?.method, 'PUT');
+});
+
+test('listSites: propagates cancellation while reading a non-quota error response', async () => {
+  const { calls } = await withMockFetch(
+    () => new Response(new ReadableStream({
+      start(controller) { controller.error(new DOMException('Request canceled', 'AbortError')); },
+    }), { status: 400 }),
+    () => assert.rejects(listSites('at'), { name: 'AbortError' }),
+  );
+  assert.equal(calls.length, 1);
+});
+
 test('listSites: malformed Retry-After values never bypass retry backoff', async () => {
   const originalSetTimeout = globalThis.setTimeout;
   const originalNow = Date.now;
