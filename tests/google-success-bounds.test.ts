@@ -596,11 +596,24 @@ test('Indexing metadata rejects mismatched top-level and nested URL identities',
   }
 });
 
+test('Indexing metadata rejects contradictory known update and removal types', async () => {
+  for (const payload of [
+    { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } },
+    { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } },
+  ]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse(payload), () => getIndexingNotificationMetadata('offline-token', URL)),
+      /Google Indexing metadata response contains conflicting notification types/,
+    );
+  }
+});
+
 test('Indexing metadata preserves absent and nullable notifications with future fields', async () => {
   const values = [
     {},
     { url: URL, latestUpdate: null, latestRemove: null },
     { latestUpdate: { url: URL }, latestRemove: { url: URL } },
+    { latestUpdate: { url: URL, type: 'URL_UPDATED' }, latestRemove: { url: URL, type: 'URL_DELETED' } },
     {
       url: URL,
       latestUpdate: { url: URL, type: 'URL_UPDATED', notifyTime: '2026-11-09T00:00:00Z', future: 1 },
@@ -646,6 +659,10 @@ test('Indexing publish acknowledges HTTP success without trusting mismatched rec
       { urlNotificationMetadata: { url: URL, latestUpdate: { url: other } } },
       { urlNotificationMetadata: { latestRemove: { url: other } } },
       { url: URL, type, urlNotificationMetadata: { url: other } },
+      { urlNotificationMetadata: { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } } },
+      { urlNotificationMetadata: { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } } },
+      { url: URL, type, urlNotificationMetadata: { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } } },
+      { url: URL, type, urlNotificationMetadata: { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } } },
     ];
     for (const receipt of cases) {
       let posts = 0;

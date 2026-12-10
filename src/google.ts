@@ -2857,6 +2857,9 @@ async function publishIndexingNotification(
   if (root?.type != null && root.type !== type) {
     return unverifiedReceipt;
   }
+  if (metadata && hasConflictingIndexingMetadataTypes(metadata)) {
+    return unverifiedReceipt;
+  }
   // Preserve the direct UrlNotification shape accepted by existing clients.
   const directNotification = root &&
     typeof root.url === 'string' && root.url.trim().length > 0 &&
@@ -2920,6 +2923,13 @@ function isOptionalIndexingNotification(value: unknown): boolean {
     notification[field] == null || typeof notification[field] === 'string');
 }
 
+function hasConflictingIndexingMetadataTypes(metadata: Record<string, unknown>): boolean {
+  // Keep missing and future notification types compatible, but never trust
+  // an explicit known removal in latestUpdate or update in latestRemove.
+  return asUnknownRecord(metadata.latestUpdate)?.type === 'URL_DELETED' ||
+    asUnknownRecord(metadata.latestRemove)?.type === 'URL_UPDATED';
+}
+
 export async function getIndexingNotificationMetadata(
   accessToken: string,
   url: string,
@@ -2953,6 +2963,9 @@ export async function getIndexingNotificationMetadata(
   const returnedUrls = [metadata.url, asUnknownRecord(metadata.latestUpdate)?.url, asUnknownRecord(metadata.latestRemove)?.url];
   if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
     throw new Error('Google Indexing metadata response contains mismatched URL identity.');
+  }
+  if (hasConflictingIndexingMetadataTypes(metadata)) {
+    throw new Error('Google Indexing metadata response contains conflicting notification types.');
   }
   return data as IndexingNotificationMetadata;
 }
