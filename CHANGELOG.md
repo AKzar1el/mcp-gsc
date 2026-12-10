@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject repeated searcher-country or device values in every bounded MCP prompt list, including country codes duplicated with different case; prevent ambiguous repeated Google-side filter expressions before any provider call.
 - Let the country-movement review retain up to three combined searcher devices across both finalized comparison periods and the optional page drilldown using existing Google-side filterLists, without expanding API requests.
 - Guide multi-country/device weekly client reports to reuse existing `analytics.compare` country/device `filterLists` for matched finalized-period movers, retaining the same URL/query filters and observed-common-key caveats without adding API calls on prompt retrieval.
+- Give the bundled weekly-review skill copyable exact-page/query and combined searcher filters, quota-aware follow-ups, and an explicit stop before trend recommendations on preliminary or unverified data.
 - Guide bounded multi-country and multi-device overlap reviews through the existing read-only `insights.cannibalization` and `insights.query_pages` tools without narrowing combined searcher scope.
 - Run multi-URL Search Console inspections sequentially instead of three at a time, preserving per-URL safety-budget accounting and stopping immediately on access revocation.
 
