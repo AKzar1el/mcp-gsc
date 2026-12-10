@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run multi-URL Search Console inspections sequentially instead of three at a time, preserving per-URL safety-budget accounting and stopping immediately on access revocation.
 
 ### Fixed
+- Include the read-only workflow and setup guides in the npm package so installed copies retain the README's linked instructions.
 - Reject contradictory known Indexing API update/removal types in status metadata, and keep successful publish receipts with contradictory metadata unverified without retrying the accepted write.
 - Treat a successful Indexing API publish receipt with a conflicting or unrecognized direct notification type as unverified, without retrying the write or changing valid wrapped metadata handling.
 - Stabilize tied paginated insight and performance comparison rankings, including distinct Unicode query and page spellings, using exact-key ordering rather than locale-dependent collation.
