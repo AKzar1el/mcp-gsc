@@ -48,7 +48,9 @@ const cursorSkills = [
     requiredTerms: [
       'reports.weekly_digest', 'analytics.compare', 'average position',
       'search_type', 'page_contains', 'query_contains', 'device', 'country',
-      'ISO 3166-1 alpha-3', 'same scope',
+      'ISO 3166-1 alpha-3', 'same scope', 'page_url', 'exact case-sensitive text',
+      'filterLists', 'preliminary_data_possible', 'Current-week snapshot (finality unverified)',
+      'stop before optional follow-up reads', 'do not email, publish or call Search Console write tools',
     ],
   },
   {
@@ -97,6 +99,25 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
     /Add to Cursor[\s\S]*installs the MCP connection only/i,
     'README must not imply that the MCP deeplink installs the full Cursor plugin skills',
   );
+});
+test('weekly review skill maps exact and plural digest scope into the analytics filter contract', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'weekly review must include a copyable filter example');
+  assert.deepEqual(JSON.parse(example[1]), [{
+    groupType: 'and',
+    filters: [
+      { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' },
+      { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+    ],
+    filterLists: [
+      { dimension: 'country', expressions: ['DEU', 'AUT'] },
+      { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+    ],
+  }]);
+  assert.match(source, /Withhold week-over-week comparisons, mover conclusions and SEO action recommendations, and stop before optional follow-up reads/);
+  assert.match(source, /For an exact query, use `analytics.query` with the original query equality and all other filters/);
+  assert.match(source, /If the finalized digest answers the question, report it directly/);
 });
 test('visibility incident playbook links supported prompts and preserves read-only evidence boundaries', () => {
   assert.match(readmeSource, /\[read-only visibility incident playbook\]\(docs\/visibility-incident-investigation\.md\)/);
