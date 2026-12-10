@@ -54,7 +54,7 @@ const cursorSkills = [
   {
     path: 'skills/gsc-indexing-triage/SKILL.md',
     name: 'gsc-indexing-triage',
-    requiredTerms: ['urls.inspect', 'indexing.request', 'not a live URL test'],
+    requiredTerms: ['urls.inspect', 'urls.inspect_many', 'indexing.request', 'not a live URL test'],
   },
   {
     path: 'skills/gsc-search-opportunities/SKILL.md',
@@ -98,6 +98,21 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
     'README must not imply that the MCP deeplink installs the full Cursor plugin skills',
   );
 });
+test('indexing triage skill routes to existing guided workflows and preserves diagnostic boundaries', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  for (const prompt of ['gsc-index-status-triage', 'gsc-index-batch-review',
+    'gsc-url-index-visibility-review', 'gsc-sitemap-health-review']) {
+    assert.ok(source.includes(`\`${prompt}\``), `indexing skill omits ${prompt}`);
+    assert.ok(indexSource.includes(`'${prompt}'`), `indexing skill references missing prompt ${prompt}`);
+  }
+  for (const guardrail of ['2-10 unique', '20 URL inspections/user/day',
+    'does not expose a remaining inspection-budget counter', 'never `not_indexed`',
+    'successful inspections only', 'response_aggregation_type: byPage',
+    'Do not use any mutation tool as part of diagnosis', 'one row per requested URL']) {
+    assert.ok(source.includes(guardrail), `indexing skill lost guardrail: ${guardrail}`);
+  }
+});
+
 test('visibility incident playbook links supported prompts and preserves read-only evidence boundaries', () => {
   assert.match(readmeSource, /\[read-only visibility incident playbook\]\(docs\/visibility-incident-investigation\.md\)/);
 
