@@ -41,6 +41,25 @@ const windsurfSource = readFileSync(resolve(projectRoot, 'docs/windsurf.md'), 'u
 const visibilityIncidentSource = readFileSync(resolve(projectRoot, 'docs/visibility-incident-investigation.md'), 'utf8');
 const agencyWorkflowSource = readFileSync(resolve(projectRoot, 'docs/agency-weekly-report-example.md'), 'utf8');
 const ciWorkflowSource = readFileSync(resolve(projectRoot, '.github/workflows/ci.yml'), 'utf8');
+
+test('npm package includes the workflow and setup guides linked from its documentation', () => {
+  const paths = new Set<string>(packageJson.files);
+  for (const source of [readmeSource, setupSource]) {
+    for (const match of source.matchAll(/\]\((docs\/[^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+      assert.ok(paths.has(match[1]), `npm package must include linked guide: ${match[1]}`);
+    }
+  }
+  for (const path of [
+    'docs/agency-weekly-reporting.md',
+    'docs/agency-weekly-report-example.md',
+    'docs/visibility-incident-investigation.md',
+    'docs/windsurf.md',
+  ]) {
+    assert.ok(paths.has(path), `npm package must include ${path}`);
+    assert.ok(readFileSync(resolve(projectRoot, path), 'utf8').trim(), `${path} must exist and be nonempty`);
+  }
+});
+
 const cursorSkills = [
   {
     path: 'skills/gsc-weekly-review/SKILL.md',
