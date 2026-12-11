@@ -946,6 +946,15 @@ const DRILLDOWN_POSITION_NOTE = ' Average position requires positive observed im
 const COMMON_RETURNED_ROWS_COMPARISON_NOTE =
   'Comparisons use only identified dimension keys returned in both period responses. Empty or whitespace-only keys are excluded from comparisons, overlap counts, samples and derived totals. A key missing from one Search Analytics response is not treated as zero because Google does not guarantee every data row.';
 
+const RAW_MOVEMENT_METRIC_SCHEMA = z.object({
+  gaining_rows: z.number().int().nonnegative(),
+  losing_rows: z.number().int().nonnegative(),
+  unchanged_rows: z.number().int().nonnegative(),
+  gross_gain: z.number().nonnegative().describe('Sum of positive observed A-minus-B changes.'),
+  gross_loss: z.number().nonnegative().describe('Sum of absolute negative observed A-minus-B changes.'),
+  largest_loss: z.number().nonnegative().describe('Largest individual loss magnitude, zero when no matched row lost traffic.'),
+});
+
 const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
   site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA.describe(
     'The exact Search Console property requested for both comparison periods.',
@@ -1028,6 +1037,13 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
     diff: z.object({ clicks: z.number(), impressions: z.number() }),
     note: z.string(),
   }).describe('Per-day averages of measured clicks and impressions summed only across distinct common returned dimension keys; these are not whole-property totals or a daily series.'),
+  observed_common_rows_movement: z.object({
+    basis: z.literal('raw_period_totals'),
+    compared_row_count: z.number().int().nonnegative(),
+    clicks: RAW_MOVEMENT_METRIC_SCHEMA,
+    impressions: RAW_MOVEMENT_METRIC_SCHEMA,
+    note: z.string(),
+  }).describe('Raw click and impression gain/loss breadth and magnitudes across all matched returned rows before local filters and pagination. Not property-wide or normalized for unequal periods.'),
   pagination: z.object({
     period_a: SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA,
     period_b: SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA,
@@ -1339,7 +1355,7 @@ const TOOL_CATALOG = [
   {
     name: 'analytics.compare',
     description:
-      'Compare only dimension keys observed in both Search Console date ranges; missing rows are not zero traffic. observed_only_sample_limit (default 3, max 10) increases bounded one-period-only query/page examples for follow-up investigation without comparing absent rows. Optional sort_by ranks observed click, relative click-percentage (positive baseline clicks only), impression, CTR or average-position movement; click_change_direction, impression_change_direction, ctr_change_direction, position_change_direction, min_baseline_clicks (period B), min_absolute_click_change (raw clicks) and min_impressions_per_period narrow common rows before pagination. Discover and Google News lack average position. Both periods use the same search type, finalized/all data state and filters; this adds no Google requests.',
+      'Compare only dimension keys observed in both Search Console date ranges; missing rows are not zero traffic. observed_only_sample_limit (default 3, max 10) increases bounded one-period-only query/page examples for follow-up investigation without comparing absent rows. Optional sort_by ranks observed click, relative click-percentage (positive baseline clicks only), impression, CTR or average-position movement; click_change_direction, impression_change_direction, ctr_change_direction, position_change_direction, min_baseline_clicks (period B), min_absolute_click_change (raw clicks) and min_impressions_per_period narrow common rows before pagination. Discover and Google News lack average position. Both periods use the same search type, finalized/all data state and filters; this adds no Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes before local filtering and pagination.',
   },
   {
     name: 'diagnostics.query_page_shift',
@@ -4668,7 +4684,7 @@ class GscMcpRuntime {
       'analytics.compare',
       {
         title: 'Compare Performance Between Periods',
-        description: 'Compare Search Console clicks, impressions, CTR, and available average position between two date ranges for a selected dimension. Only keys observed in both periods are compared; up to three observed-only examples per period by default (configurable to ten) help identify follow-up checks, not new/lost traffic (missing rows are not zero). Web, Image, Video and Search News-tab support query/page/country/device. webMultimodal (Google Lens/Circle to Search/image-upload traffic), Discover and Google News support only page/country/device; Discover and Google News do not return average position (null, never an invented rank). Apply the same search type, data state and filters to both periods. Finalized data is the default; all may include preliminary data. Results default to absolute raw click-change ranking; opt-in impression, CTR or average-position movement ranking uses observed common rows without implying live rankings. Optional click_change_direction and impression_change_direction isolate observed raw/daily movement; ctr_change_direction isolates unrounded CTR gains or losses, while position_change_direction separates available average-position improvements from declines. min_absolute_click_change removes small raw click movements before bounded pagination without extra Google requests.',
+        description: 'Compare Search Console clicks, impressions, CTR, and available average position between two date ranges for a selected dimension. Only keys observed in both periods are compared; up to three observed-only examples per period by default (configurable to ten) help identify follow-up checks, not new/lost traffic (missing rows are not zero). Web, Image, Video and Search News-tab support query/page/country/device. webMultimodal (Google Lens/Circle to Search/image-upload traffic), Discover and Google News support only page/country/device; Discover and Google News do not return average position (null, never an invented rank). Apply the same search type, data state and filters to both periods. Finalized data is the default; all may include preliminary data. Results default to absolute raw click-change ranking; opt-in impression, CTR or average-position movement ranking uses observed common rows without implying live rankings. Optional click_change_direction and impression_change_direction isolate observed raw/daily movement; ctr_change_direction isolates unrounded CTR gains or losses, while position_change_direction separates available average-position improvements from declines. min_absolute_click_change removes small raw click movements before bounded pagination without extra Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes across all matched rows before local filters and pagination, not property-wide totals.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           start_date_a: SEARCH_CONSOLE_DATE_SCHEMA.describe(
@@ -4920,6 +4936,23 @@ class GscMcpRuntime {
         const bDailyClicks = commonTotals.bClicks / periodBDays;
         const aDailyImpressions = commonTotals.aImpressions / periodADays;
         const bDailyImpressions = commonTotals.bImpressions / periodBDays;
+        const summarizeRawMovement = (metric: 'clicks' | 'impressions') => {
+          const movement = { gaining_rows: 0, losing_rows: 0, unchanged_rows: 0, gross_gain: 0, gross_loss: 0, largest_loss: 0 };
+          for (const row of allComparisons) {
+            const change = row.diff[metric];
+            if (change > 0) {
+              movement.gaining_rows++;
+              movement.gross_gain += change;
+            } else if (change < 0) {
+              movement.losing_rows++;
+              movement.gross_loss -= change;
+              movement.largest_loss = Math.max(movement.largest_loss, -change);
+            } else {
+              movement.unchanged_rows++;
+            }
+          }
+          return movement;
+        };
         const comparisonScopeNote = [
           `site_url=${site_url}`,
           `dimension=${dimension ?? 'query'}`,
@@ -4980,6 +5013,13 @@ class GscMcpRuntime {
             period_b: { clicks: bDailyClicks, impressions: bDailyImpressions },
             diff: { clicks: aDailyClicks - bDailyClicks, impressions: aDailyImpressions - bDailyImpressions },
             note: 'Per-calendar-day averages sum all dimension keys returned in both periods across the fetched comparison sample, before any local click or impression direction filter; not property-wide traffic or a daily time series. Missing rows are not treated as zero. Rates do not make overlapping windows independent.',
+          },
+          observed_common_rows_movement: {
+            basis: 'raw_period_totals' as const,
+            compared_row_count: allComparisons.length,
+            clicks: summarizeRawMovement('clicks'),
+            impressions: summarizeRawMovement('impressions'),
+            note: 'Counts and positive loss magnitudes cover matched returned rows before local direction, ranking, threshold filters and pagination; not property-wide traffic. Missing rows are not treated as zero. Zero matched rows means no comparable evidence. Raw period totals are not normalized for unequal windows, and overlapping periods are not independent. Respect preliminary_data_possible before interpreting changes.',
           },
           pagination: {
             period_a: paginationMetadata(sourceA),
