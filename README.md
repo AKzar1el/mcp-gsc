@@ -34,6 +34,8 @@ The launcher's **implicit fallback** remains `GSC_ACCESS_MODE=readwrite` for bac
 
 For Google OAuth and Cloudflare deployment configuration, follow [SETUP.md](SETUP.md).
 
+Before starting the launcher, use the configuration-only check described in [SETUP.md](SETUP.md#troubleshooting) to verify local settings and the exact callback URI without starting a server or contacting Google (requires a launcher version containing `--check-config`).
+
 ### Connect the local launcher
 
 For the current verified quick-connect path, supply the Google OAuth and token-encryption environment variables described in [SETUP.md](SETUP.md), then start the npm launcher using the appropriate read-only command above (or deliberately choose `readwrite` for a privileged workflow).
