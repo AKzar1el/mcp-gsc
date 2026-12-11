@@ -44,6 +44,7 @@ import {
   type DimensionFilter,
   type DimensionFilterList,
   type PaginatedSearchAnalyticsResult,
+  type SitemapEntry,
 } from './google';
 import {
   getDecryptedRefreshToken,
@@ -300,6 +301,60 @@ function sitePermissionState(permissionLevel: string): {
 
 const SITEMAP_PROVIDER_NOTE =
   "Google's lastSubmitted is the time the sitemap was submitted to Search Console; it is not the sitemap file's generation, deployment, or last-modified time. lastDownloaded is the time Google last downloaded the sitemap; it is not a page crawl or indexing timestamp.";
+
+const SITEMAP_REVIEW_FILTER_SCHEMA = z.enum(['all', 'needs_review', 'errors', 'warnings', 'pending', 'missing_download']);
+const SITEMAP_HEALTH_SUMMARY_SCHEMA = z.object({
+  entries: z.number().int().nonnegative(),
+  needs_review: z.number().int().nonnegative(),
+  with_errors: z.number().int().nonnegative(),
+  with_warnings: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+  error_count_unknown: z.number().int().nonnegative(),
+  warning_count_unknown: z.number().int().nonnegative(),
+  pending_unknown: z.number().int().nonnegative(),
+  download_time_unknown: z.number().int().nonnegative(),
+  scope_note: z.string(),
+});
+
+function reviewSitemaps(entries: SitemapEntry[], filter: z.infer<typeof SITEMAP_REVIEW_FILTER_SCHEMA>) {
+  const summary = {
+    entries: entries.length,
+    needs_review: 0,
+    with_errors: 0,
+    with_warnings: 0,
+    pending: 0,
+    error_count_unknown: 0,
+    warning_count_unknown: 0,
+    pending_unknown: 0,
+    download_time_unknown: 0,
+    scope_note: 'Counts describe the entire sitemap collection returned by Google for the requested property and optional sitemap index, before local filtering and pagination. Signals can overlap; needs_review counts each matching entry once. Missing fields are unknown, not zero. Each call recomputes this summary; do not sum summaries across pages. These are sitemap observations, not page indexing evidence.',
+  };
+  const items = entries.filter(entry => {
+    // Google validates these as canonical nonnegative integer strings; avoid lossy number conversion.
+    const errors = entry.errors != null && entry.errors !== '0';
+    const warnings = entry.warnings != null && entry.warnings !== '0';
+    const pending = entry.isPending === true;
+    const missingDownload = entry.lastDownloaded == null;
+    const needsReview = errors || warnings || pending || missingDownload;
+    if (errors) summary.with_errors++;
+    if (warnings) summary.with_warnings++;
+    if (pending) summary.pending++;
+    if (entry.errors == null) summary.error_count_unknown++;
+    if (entry.warnings == null) summary.warning_count_unknown++;
+    if (entry.isPending == null) summary.pending_unknown++;
+    if (missingDownload) summary.download_time_unknown++;
+    if (needsReview) summary.needs_review++;
+    switch (filter) {
+      case 'errors': return errors;
+      case 'warnings': return warnings;
+      case 'pending': return pending;
+      case 'missing_download': return missingDownload;
+      case 'needs_review': return needsReview;
+      default: return true;
+    }
+  });
+  return { items, summary };
+}
 
 const SITEMAP_OUTPUT_SCHEMA = z
   .object({
@@ -590,6 +645,8 @@ const SITES_OUTPUT_SCHEMA = {
 
 const SITEMAPS_OUTPUT_SCHEMA = {
   sitemaps: z.array(SITEMAP_OUTPUT_SCHEMA),
+  review_filter: SITEMAP_REVIEW_FILTER_SCHEMA,
+  health_summary: SITEMAP_HEALTH_SUMMARY_SCHEMA,
   provider_note: z.string(),
   result_page: RESULT_PAGE_OUTPUT_SCHEMA,
 };
@@ -2784,10 +2841,10 @@ class GscMcpRuntime {
               '1. Confirm exact property ownership and read access using server.capabilities and sites.get; do not switch properties or assume a stored credential is still valid.',
               sitemap_url
                 ? '2. Call sitemaps.get exactly once for site_url with feedpath equal to the supplied exact sitemap_url; do not enumerate all feeds to investigate one already known path. This uses normal read quota. If Google denies access, returns not found or supplies no fields, report that limitation without substituting a different URL or assuming the feed is healthy.'
-                : '2. Call sitemaps.list for this site_url with start_row=0, limit no greater than 100 and the optional sitemap_index exactly as given. If result_page.has_more, follow result_page.next_start_row in order, with at most three pages total and within normal read quotas. Identify partial coverage when pagination stops early; never present a partial list as exhaustive.',
+                : '2. Call sitemaps.list for this site_url with review_filter=needs_review, start_row=0, limit no greater than 100 and the optional sitemap_index exactly as given. Read health_summary for the entire provider-returned collection before local filtering; result_page describes matching rows only. If result_page.has_more, follow result_page.next_start_row with the same review_filter, at most three pages total and within normal read quotas. Identify partial row coverage when pagination stops early; do not sum the repeated health_summary across pages or present the list as exhaustive.',
               sitemap_url
                 ? '3. Review only the returned sitemap_url record for nonzero errors or warnings, isPending=true, and an absent lastDownloaded. Report exact provider values when present. A missing value is unknown, not zero; isPending does not itself prove an error. One sitemap record never describes all submitted sitemaps or indexed URLs.'
-                : '3. Prioritize up to three observed sitemap paths with nonzero errors or warnings, isPending=true, or an absent lastDownloaded. Report the exact provider values when present. A missing value is unknown, not zero; isPending does not itself prove an error. No submitted sitemap rows does not mean the property has no indexed URLs.',
+                : '3. Prioritize up to three observed sitemap paths with nonzero errors or warnings, isPending=true, or an absent lastDownloaded. Report the exact provider values when present, as well as unknown-field counts from health_summary. A missing value is unknown, not zero; isPending does not itself prove an error. No matching review rows does not prove all feeds healthy or that the property has no indexed URLs.',
               '4. Distinguish lastSubmitted (Search Console submission time) from lastDownloaded (Google sitemap download time). Neither proves XML file modification, page crawl or page indexing; this is not page indexing evidence. Contents[].submitted is a provider-reported submitted URL count, not the number indexed. Deprecated contents[].indexed is unavailable and must not be inferred.',
               sitemap_url
                 ? '5. Do not make a second redundant sitemap read. A valid cross-site sitemap feed host can differ from the Search Console property host; do not impose a false same-origin check on sitemap_url or feedpath. Google remains responsible for provider authorization.'
@@ -3088,7 +3145,7 @@ class GscMcpRuntime {
       {
         title: 'List submitted sitemaps',
         description:
-          'List sitemaps submitted for a Search Console property, sorted by sitemap path and bounded by limit/start_row plus output bytes. Follow result_page.next_start_row while has_more is true. Optionally filter to entries included by one sitemap index. Returns sitemap URLs, provider-reported submission/download timestamps, submitted URL counts, warning and error counts, and sitemap status. lastSubmitted is the Search Console submission time; lastDownloaded is when Google downloaded the sitemap, not page crawl/indexing time. Google\'s deprecated indexed count is intentionally omitted.',
+          'List sitemaps submitted for a Search Console property, sorted by sitemap path and bounded by limit/start_row plus output bytes. Optionally restrict to one sitemap index and filter observed review signals before pagination. health_summary describes the entire provider-returned collection before local filtering; result_page describes matching rows. Follow result_page.next_start_row with the same review_filter while has_more is true. Returns sitemap URLs, provider-reported submission/download timestamps, submitted URL counts, warning and error counts, and sitemap status. lastSubmitted is the Search Console submission time; lastDownloaded is when Google downloaded the sitemap, not page crawl/indexing time. Google\'s deprecated indexed count is intentionally omitted.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           sitemap_index: SITEMAP_URL_SCHEMA
@@ -3096,13 +3153,14 @@ class GscMcpRuntime {
             .describe(
               'Optional sitemap index URL. When supplied, Google returns sitemap entries included in that index.',
             ),
+          review_filter: SITEMAP_REVIEW_FILTER_SCHEMA.default('all').describe('Locally filter before pagination: needs_review matches any reported nonzero error/warning, pending state or missing download time. Select an individual signal or all. Missing counts remain unknown; no extra Google requests.'),
           start_row: RESULT_START_ROW_SCHEMA,
           limit: COLLECTION_LIST_LIMIT_SCHEMA,
         },
         outputSchema: SITEMAPS_OUTPUT_SCHEMA,
         annotations: READ_ONLY_ANNOTATIONS,
       },
-      async ({ site_url, sitemap_index, start_row = 0, limit = 100 }) => {
+      async ({ site_url, sitemap_index, review_filter = 'all', start_row = 0, limit = 100 }) => {
         const googleId = this.requireGoogleId();
         const rateLimitError = await this.rateLimitError(googleId, 'sitemaps.list');
         if (rateLimitError) return rateLimitError;
@@ -3114,14 +3172,17 @@ class GscMcpRuntime {
           () => this.reserveMetadataReadRetry(googleId),
         ))
           .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+        const review = reviewSitemaps(sitemaps, review_filter);
         const bounded = windowKnownResults(
-          sitemaps, start_row, limit, COLLECTION_LIST_BYTE_BUDGET,
+          review.items, start_row, limit, COLLECTION_LIST_BYTE_BUDGET,
         );
         if (bounded.resultPage.byte_limit_reached && bounded.items.length === 0) {
           return toolError('A single sitemap entry exceeds the response byte limit. Use sitemaps.get with its known feedpath for individual status.');
         }
         const payload = {
           sitemaps: bounded.items,
+          review_filter,
+          health_summary: review.summary,
           provider_note: SITEMAP_PROVIDER_NOTE,
           result_page: bounded.resultPage,
         };

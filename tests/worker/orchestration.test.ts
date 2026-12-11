@@ -2064,6 +2064,8 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain(JSON.stringify(args));
       expect(guidance).toContain('sitemaps.list');
       expect(guidance).toContain('sitemaps.get');
+      expect(guidance).toContain('review_filter=needs_review');
+      expect(guidance).toContain('do not sum the repeated health_summary');
       expect(guidance).toContain('result_page.next_start_row');
       expect(guidance).toContain('lastDownloaded');
       expect(guidance).toContain('isPending');
@@ -3584,6 +3586,7 @@ describe('Worker orchestration', () => {
           content: Array<{ text: string }>;
           structuredContent: {
             sitemaps: Array<{ path: string }>;
+            health_summary: { entries: number; with_errors: number; error_count_unknown: number };
             result_page: {
               has_more: boolean; byte_limit_reached: boolean;
               next_start_row?: number; total_count: number;
@@ -3606,6 +3609,7 @@ describe('Worker orchestration', () => {
       expect(page.byte_limit_reached).toBe(true);
       expect(page.next_start_row).toBe(first.structuredContent.sitemaps.length);
       expect(first.structuredContent.sitemaps[0].path).toContain('/000/');
+      expect(first.structuredContent.health_summary).toMatchObject({ entries: 90, with_errors: 0, error_count_unknown: 0 });
       expect(new TextEncoder().encode(first.content[0].text).byteLength).toBeLessThan(48_000);
       const next = await handler({
         site_url: 'sc-domain:example.com', limit: 90, start_row: page.next_start_row,
@@ -3614,6 +3618,7 @@ describe('Worker orchestration', () => {
         `/${String(page.next_start_row).padStart(3, '0')}/`,
       );
       expect(next.structuredContent.result_page.total_count).toBe(90);
+      expect(next.structuredContent.health_summary).toEqual(first.structuredContent.health_summary);
       globalThis.fetch = async () => response({
         sitemap: [{ path: `https://example.com/${'x'.repeat(55_000)}.xml` }],
       });
@@ -3623,9 +3628,79 @@ describe('Worker orchestration', () => {
       globalThis.fetch = async () => response({ sitemap: [] });
       const empty = await handler({ site_url: 'sc-domain:example.com' });
       expect(empty.structuredContent.sitemaps).toHaveLength(0);
+      expect(empty.structuredContent.health_summary).toMatchObject({ entries: 0, with_errors: 0 });
       expect(empty.structuredContent.result_page).toMatchObject({
         has_more: false, total_count: 0, byte_limit_reached: false,
       });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('filters sitemap review signals before pagination while summarizing the full provider collection', async () => {
+    const server = await createGscMcpServer(
+      {
+        GSC_ACCESS_MODE: 'readonly',
+        TOOL_RATE_LIMITER: {
+          idFromName: (name: string) => name,
+          get: () => ({ take: async () => ({ allowed: true }) }),
+        },
+      } as unknown as Env,
+      { google_id: 'sitemap-review-user', email: 'sitemap-review@example.test' },
+      { getAccessToken: async () => 'access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          structuredContent: {
+            review_filter: string;
+            sitemaps: Array<{ path: string }>;
+            health_summary: Record<string, unknown>;
+            result_page: { total_count: number; next_start_row?: number };
+          };
+        }>;
+      }>;
+    })._registeredTools['sitemaps.list'].handler;
+    const downloaded = '2026-09-14T08:30:00Z';
+    const sitemap = [
+      { path: 'https://example.com/z.xml', errors: '0', warnings: '0', isPending: false, lastDownloaded: downloaded },
+      { path: 'https://example.com/d.xml', errors: null, warnings: null, isPending: null, lastDownloaded: null },
+      { path: 'https://example.com/c.xml', errors: '0', warnings: '2', isPending: false, lastDownloaded: downloaded },
+      { path: 'https://example.com/b.xml', errors: '9223372036854775807', warnings: '1', isPending: true, lastDownloaded: downloaded },
+      { path: 'https://example.com/a.xml', errors: '0', warnings: '0', isPending: false, lastDownloaded: downloaded },
+    ];
+    const args = { site_url: 'sc-domain:example.com', sitemap_index: 'https://feeds.example.net/index.xml' };
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(new URL(requestUrl(input)).searchParams.get('sitemapIndex')).toBe(args.sitemap_index);
+      return response({ sitemap });
+    });
+    try {
+      globalThis.fetch = fetchMock;
+      const first = (await handler({ ...args, review_filter: 'needs_review', limit: 1 })).structuredContent;
+      expect(first.review_filter).toBe('needs_review');
+      expect(first.sitemaps.map(row => row.path)).toEqual(['https://example.com/b.xml']);
+      expect(first.result_page).toMatchObject({ total_count: 3, next_start_row: 1 });
+      expect(first.health_summary).toMatchObject({
+        entries: 5, needs_review: 3, with_errors: 1, with_warnings: 2, pending: 1,
+        error_count_unknown: 1, warning_count_unknown: 1, pending_unknown: 1, download_time_unknown: 1,
+      });
+      const second = (await handler({ ...args, review_filter: 'needs_review', start_row: 1, limit: 2 })).structuredContent;
+      expect(second.sitemaps.map(row => row.path)).toEqual(['https://example.com/c.xml', 'https://example.com/d.xml']);
+      expect(second.health_summary).toEqual(first.health_summary);
+      for (const [review_filter, paths] of [
+        ['errors', ['b']], ['warnings', ['b', 'c']], ['pending', ['b']], ['missing_download', ['d']],
+      ] as const) {
+        const filtered = (await handler({ ...args, review_filter })).structuredContent;
+        expect(filtered.sitemaps.map(row => row.path)).toEqual(paths.map(path => `https://example.com/${path}.xml`));
+        expect(filtered.health_summary).toEqual(first.health_summary);
+      }
+      const all = (await handler(args)).structuredContent;
+      expect(all.review_filter).toBe('all');
+      expect(all.result_page.total_count).toBe(5);
+      expect(all.sitemaps.map(row => row.path)).toEqual(['a', 'b', 'c', 'd', 'z'].map(path => `https://example.com/${path}.xml`));
+      expect(all.health_summary).toEqual(first.health_summary);
+      expect(fetchMock).toHaveBeenCalledTimes(7);
     } finally {
       globalThis.fetch = originalFetch;
     }
