@@ -2,6 +2,8 @@
 
 This is a **read-only decision path** for a sudden drop in Search Console clicks or impressions. It connects the incident timeline, query/page shift diagnostic and existing mcp-gsc prompts without treating an apparent drop as proof of deindexing, an algorithm penalty, or a site defect. It is also useful when a multilingual website loses traffic in only one URL section or searcher market.
 
+Start with the MCP prompt **`gsc-visibility-incident-review`** when the baseline and incident dates are known. Supply the exact property, four inclusive Pacific date bounds (equal nonoverlapping 2-31 day windows within a 90-day span), and any URL/query or searcher scope. The prompt prepares concrete timeline arguments and at most one conditional comparison without making Google API calls. It keeps exact selectors intact, rejects incompatible scopes, and withholds follow-ups unless the timeline establishes complete finalized observed evidence.
+
 The prompts are discoverable through MCP `prompts/list` and `prompts/get` in compatible clients. Retrieving a prompt makes **no Google API call**; executing its recommended tools uses ordinary Search Analytics or URL Inspection quotas. A client without prompt support can follow the same steps using the read-only tools in the [README](../README.md#tools).
 
 ## 1. Freeze the evidence boundary

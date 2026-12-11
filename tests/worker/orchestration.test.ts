@@ -253,6 +253,83 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares exact matched incident and follow-up arguments without provider calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (value: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-visibility-incident-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-07',
+      incident_start_date: '2026-10-08', incident_end_date: '2026-10-14',
+      page_contains: '/de/', countries: 'deu,AUT', devices: 'mobile,tablet',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const render = async (input: Record<string, unknown>) => {
+      const guidance = (await prompt.handler(await prompt.argsSchema.parseAsync(input))).messages[0].content.text;
+      const json = guidance.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
+      return { guidance, json };
+    };
+    try {
+      const { guidance, json: [timeline, shift] } = await render(args);
+      expect(timeline).toEqual({
+        site_url: args.site_url, start_date: args.baseline_start_date, end_date: args.incident_end_date,
+        baseline_start_date: args.baseline_start_date, baseline_end_date: args.baseline_end_date,
+        incident_start_date: args.incident_start_date, incident_end_date: args.incident_end_date,
+        search_type: 'web', data_state: 'final', include_property_aggregate: false,
+        dimension_filter_groups: [{
+          groupType: 'and', filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+          filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }, { dimension: 'device', expressions: ['MOBILE', 'TABLET'] }],
+        }],
+      });
+      expect(shift).toMatchObject({
+        site_url: args.site_url, earlier_start: args.baseline_start_date, earlier_end: args.baseline_end_date,
+        later_start: args.incident_start_date, later_end: args.incident_end_date,
+        search_type: 'web', data_state: 'final', page_contains: '/de/', countries: ['DEU', 'AUT'],
+        devices: ['mobile', 'tablet'], include_query_page: false, source_pages: 1, source_rows_per_page: 100,
+      });
+      expect(guidance.indexOf('all_days_reported_and_final')).toBeLessThan(guidance.indexOf('diagnostics.query_page_shift'));
+      expect(guidance).toContain('complete_observed');
+      expect(guidance).toContain('preliminary_data_possible');
+      expect(guidance).toContain('not zero');
+      expect(guidance).toContain('Never call indexing.request');
+
+      const { json: [exactTimeline, compare] } = await render({
+        ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool',
+      });
+      expect(exactTimeline.dimension_filter_groups[0].filters).toEqual([
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/De/Tool' },
+      ]);
+      expect(compare).toMatchObject({
+        dimension: 'query', start_date_a: args.incident_start_date, start_date_b: args.baseline_start_date,
+        dimension_filter_groups: exactTimeline.dimension_filter_groups,
+      });
+      const discover = await render({ ...args, search_type: 'discover' });
+      expect(discover.json[1]).toMatchObject({ dimension: 'page', search_type: 'discover' });
+      expect(discover.guidance).not.toContain('diagnostics.query_page_shift');
+      const exactBoth = await render({ ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool', query: 'Exact Query' });
+      expect(exactBoth.json).toHaveLength(1);
+      expect(exactBoth.json[0].dimension_filter_groups[0].filters).toContainEqual({ dimension: 'query', operator: 'equals', expression: 'Exact Query' });
+      const unscoped = await render({ ...args, page_contains: undefined, countries: undefined, devices: undefined });
+      expect(unscoped.json[0]).not.toHaveProperty('dimension_filter_groups');
+      await expect(render({ ...args, incident_end_date: '2026-10-13' })).rejects.toThrow('equal-length');
+      await expect(render({ ...args, incident_start_date: '2026-10-07' })).rejects.toThrow();
+      await expect(render({ ...args, page_url: 'https://other.example/De/Tool' })).rejects.toThrow();
+      await expect(render({ ...args, page_contains: undefined, page_url: 'https://other.example/De/Tool' })).rejects.toThrow();
+      await expect(render({ ...args, search_type: 'discover', query: 'Exact Query' })).rejects.toThrow();
+      await expect(render({ ...args, country: 'DEU' })).rejects.toThrow();
+      const today = getSearchConsoleCalendarDate();
+      await expect(render({ ...args, incident_end_date: today })).rejects.toThrow('finalized');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides a finalized daily traffic-onset review without provider calls on retrieval', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,

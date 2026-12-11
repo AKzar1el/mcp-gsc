@@ -207,6 +207,7 @@ describe('Glama inspection mode', () => {
     expect(names).toEqual(expect.arrayContaining([
       'gsc-property-readiness-review',
       'gsc-weekly-client-report',
+      'gsc-visibility-incident-review',
       'gsc-sitemap-health-review',
     ]));
     expect(prompts.every((prompt) => Boolean(prompt.description?.trim()))).toBe(true);
@@ -224,6 +225,24 @@ describe('Glama inspection mode', () => {
     const retrievedEnvelope = await readJsonRpc(retrieved);
     expect(retrievedEnvelope).not.toHaveProperty('error');
     expect(JSON.stringify(retrievedEnvelope.result)).toContain('sites.list');
+    const incident = await callWorker(
+      request({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'prompts/get',
+        params: { name: 'gsc-visibility-incident-review', arguments: {
+          site_url: 'sc-domain:example.com',
+          baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-07',
+          incident_start_date: '2026-10-08', incident_end_date: '2026-10-14',
+          countries: 'deu,AUT', devices: 'mobile,tablet',
+        } },
+      }),
+      inspectionEnv,
+    );
+    const incidentEnvelope = await readJsonRpc(incident);
+    expect(incidentEnvelope).not.toHaveProperty('error');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.incident_timeline');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.query_page_shift');
   });
 
   it('serves the MCP 2026-07-28 stateless lifecycle without initialize', async () => {

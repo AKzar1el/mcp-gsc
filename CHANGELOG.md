@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Add an MCP-discoverable visibility incident review prompt with exact matched windows, prepared timeline and conditional comparison arguments, and explicit finality and quota stop rules.
 - Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.
 - Add bounded query/page visibility shift diagnostics for distinct observed query, page and composite query-page populations without treating unreturned keys as zero.
 - Preserve exact query/page and combined searcher-country/device scope in query/page visibility shift diagnostics, with identical filters on every read and unchanged request limits.
