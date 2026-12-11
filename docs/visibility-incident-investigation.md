@@ -1,6 +1,6 @@
 # Investigate a Search Console visibility incident
 
-This is a **read-only decision path** for a sudden drop in Search Console clicks or impressions. It connects existing mcp-gsc prompts into one investigation without treating an apparent drop as proof of deindexing, an algorithm penalty, or a site defect. It is also useful when a multilingual website loses traffic in only one URL section or searcher market.
+This is a **read-only decision path** for a sudden drop in Search Console clicks or impressions. It connects the incident timeline, query/page shift diagnostic and existing mcp-gsc prompts without treating an apparent drop as proof of deindexing, an algorithm penalty, or a site defect. It is also useful when a multilingual website loses traffic in only one URL section or searcher market.
 
 The prompts are discoverable through MCP `prompts/list` and `prompts/get` in compatible clients. Retrieving a prompt makes **no Google API call**; executing its recommended tools uses ordinary Search Analytics or URL Inspection quotas. A client without prompt support can follow the same steps using the read-only tools in the [README](../README.md#tools).
 
@@ -11,16 +11,47 @@ Before any Search Analytics request, record:
 | Field | Required decision |
 | --- | --- |
 | Property | One exact `site_url` returned by `sites.list` and accessible via `sites.get`. A `sc-domain:` property includes subdomains and protocols; a URL-prefix property has a narrower scope. |
-| Search surface | Keep Web (`web`), Image (`image`), Video (`video`), or Search News tab (`news`) separate. Google Lens/Circle to Search (`webMultimodal`) is a separate surface; do not silently combine it with Web or Image. |
+| Search surface | Keep Web (`web`), Image (`image`), Video (`video`), or Search News tab (`news`) separate. The timeline also supports `discover`, `googleNews` and `webMultimodal`; those surfaces do not support the query/page shift diagnostic. Discover and Google News do not provide average position. |
 | Dates | Record the Pacific-calendar date ranges and whether each is finalized. For finalized review, use an end date at least three Pacific days before today; recent values may be preliminary or missing. |
-| Filters | Fix the same URL section (`page_contains`), searcher `country`/`countries` and `device`/`devices` in every comparison. Searcher country is **not** inferred from page language. |
+| Filters | Fix the same exact page or URL section, exact query or query topic (where supported), and searcher `country`/`countries` and `device`/`devices` in every comparison. Searcher country is **not** inferred from page language. |
 | Baseline | Compare equal-length, nonoverlapping periods for the same property, surface and Google-side filters. A three-day signal is not automatically a seven-day trend. |
 
 Check `server.capabilities` for access mode, then `sites.get` for the exact property. These checks do not verify that Search Analytics data exists or that historical credentials remain valid; the provider request must still succeed. Never switch to a broader property because the requested one has sparse data.
 
 ## 2. Find when the change appeared
 
-Use **`gsc-daily-onset-review`** with the fixed `site_url`, a finalized `end_date`, selected `search_type` and optional filters. Its optional `lookback_days` chooses 14, 21 (default), or 35 finalized Pacific days for one date-grouped `analytics.query` (one normal read quota unit), with same-weekday comparisons only where both dates were returned.
+Use **`diagnostics.incident_timeline`** when a specific baseline and suspected incident window are known, or when you need an explicit chronology of omitted versus measured-zero days. It verifies the exact property and reads 4-90 inclusive Pacific dates. Supply all four baseline/incident bounds (nonoverlapping, at least two days each), or omit all four for automatic halves. Prefer equal-length finalized windows. For a simple unsegmented onset review, `gsc-daily-onset-review` is a lighter alternative: its optional `lookback_days` chooses 14, 21 (default), or 35 finalized days for one date-grouped `analytics.query`.
+
+### Example: a localized visibility incident
+
+Call `diagnostics.incident_timeline` with arguments like these (replace the example property and dates with the authorized scope):
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date": "2026-10-01",
+  "end_date": "2026-10-14",
+  "baseline_start_date": "2026-10-01",
+  "baseline_end_date": "2026-10-07",
+  "incident_start_date": "2026-10-08",
+  "incident_end_date": "2026-10-14",
+  "search_type": "web",
+  "data_state": "final",
+  "dimension_filter_groups": [{
+    "groupType": "and",
+    "filters": [
+      {"dimension": "page", "operator": "contains", "expression": "/de/"},
+      {"dimension": "device", "operator": "equals", "expression": "MOBILE"}
+    ],
+    "filterLists": [{"dimension": "country", "expressions": ["DEU", "AUT"]}]
+  }],
+  "include_property_aggregate": false
+}
+```
+
+This reserves one property verification and two initial Search Analytics reads (segment daily plus unfiltered daily control). An unsegmented timeline uses one analytics read; `include_property_aggregate: true` adds one more. Retries consume additional quota. The unfiltered control helps distinguish a missing segment date from a missing property-level date; it is not the segment's traffic or an attribution of cause. Keep the aggregate off unless separate property-wide totals would change the decision.
+
+Read `observation.all_days_reported_and_final`, `daily[].state`, `daily[].preliminary` and `comparison.status` before interpreting changes. Only `complete_observed` with finalized dates supports a complete observed-window comparison; even then provider exhaustiveness is not guaranteed. A `partial_observed` comparison is descriptive only; `insufficient_observations` is a stop. A provider incomplete boundary can override requested `data_state: "final"`. Treat `change_points` as candidate dates, never proof of a penalty or algorithm update.
 
 Record the first *observed* lower day, the last comparable earlier day, the number of returned dates and any gaps. Search Console may omit days and return incomplete data. Missing days are **unknown, not zero**; do not sum incomplete returned days as verified full-week totals or claim an exact onset when the relevant dates are absent.
 
@@ -28,16 +59,44 @@ If the window contains too few comparable returned dates, stop with **insufficie
 
 ## 3. Localize the affected traffic, one question at a time
 
-Choose the first relevant branch below rather than invoking every prompt:
+Choose the first relevant branch below rather than invoking every tool or prompt. Do not proceed from provisional or insufficient timeline evidence:
 
 | Question | Read-only workflow | What it can establish |
 | --- | --- | --- |
 | Is this a general Web/Image/Video/News-tab decline or one scoped segment? | `gsc-traffic-drop-triage` | Matched-period observations and a prioritized follow-up. Country/device lists use identical Google-side `filterLists`; direct page/query drilldowns can preserve lists when exact date, search surface and filters match. |
+| Did the observed mix of queries and landing pages shift together? | `diagnostics.query_page_shift` | Matched exact keys, measured common-key changes and separate one-period-only observations across query, page and optional query-page views. Use when both perspectives inform the decision. |
 | Which observed search queries changed? | `gsc-query-cohort-review` | Changes only for query rows returned in both finalized seven-day samples. Do **not** use a query workflow for Discover, Google News app or `webMultimodal`. |
 | Which observed landing pages changed? | `gsc-page-cohort-review` | Changes only for returned common page URLs; supports `webMultimodal` page analysis without a text-query drilldown. |
 | Is the change concentrated in searcher geography? | `gsc-country-movement-review` | An observed country breakdown, **not** URL-language attribution or a complete country census. |
 
-Keep the property, finalized date boundary, search surface, URL section and applicable country/device scope identical between follow-ups. A combined `countries` or `devices` filter is **one combined segment**, not separately measured countries/devices. Do not silently replace list filters with single-value filters, widen the property, or compare overlapping Search surfaces. Every extra read or retry uses the server's normal quotas.
+### Continue the same example only if the timeline justifies both query and page evidence
+
+Call `diagnostics.query_page_shift` with the same scope and the two explicitly selected windows:
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "earlier_start": "2026-10-01",
+  "earlier_end": "2026-10-07",
+  "later_start": "2026-10-08",
+  "later_end": "2026-10-14",
+  "search_type": "web",
+  "data_state": "final",
+  "page_contains": "/de/",
+  "countries": ["DEU", "AUT"],
+  "device": "mobile",
+  "include_query_page": false,
+  "source_rows_per_page": 100,
+  "source_pages": 1,
+  "result_limit": 5
+}
+```
+
+This reserves four initial analytics calls (two dimensions x two periods x one source page); enabling `include_query_page` increases the reservation to six, and two source pages doubles either reservation. Each period is limited to 31 days. Prefer a single cohort review when only queries or only pages matter. Check top-level and per-analysis `preliminary_data_possible`, aggregation compatibility and source coverage before ranking any change. Never sum query, page and query-page samples: they overlap. One-period-only keys are not measured gains or losses.
+
+For an exact URL, use a timeline page `equals` filter and the shift's property-validated `page_url`, not `page_contains`. For an exact query, use a timeline query `equals` filter and the shift's `query`, not `query_contains`. Preserve the exact case-sensitive text; for substring scope use `contains` on both sides. If the timeline uses a filter the shift tool cannot express (such as search appearance or branded classification), choose a compatible scoped read instead or stop. Never drop a filter just to use the diagnostic.
+
+Keep the property, finalized date boundary, search surface, URL/query scope and applicable country/device scope identical between follow-ups. A combined `countries` or `devices` filter is **one combined segment**, not separately measured countries/devices. Do not silently replace list filters with single-value filters, widen the property, or compare overlapping Search surfaces. Every extra read or retry uses the server's normal quotas.
 
 Top-row sampling can change between periods. A query or page returned in only one period is a **follow-up lead**, not confirmed gained/lost traffic, zero impressions, deindexing or an algorithm penalty. A lower aggregate can coexist with different sampled top rows; do not attribute the entire aggregate change to those rows.
 
@@ -55,7 +114,7 @@ Use the following structure, including when the evidence is inconclusive:
 
 | Field | Record |
 | --- | --- |
-| Exact scope | Property, surface, date windows, URL section, country/device filters, `data_state` |
+| Exact scope | Property, surface, date windows, exact or substring URL/query scope, country/device filters, `data_state` |
 | Observed signal | Actual clicks and impressions, comparable dates/rows, and the magnitude of any matched change |
 | Coverage | Missing dates, incomplete top-row samples, unavailable position or other unverified data |
 | Attribution | Affected *observed* queries, pages or searcher countries; clearly separate hypotheses from confirmed measurements |
@@ -65,6 +124,6 @@ Use the following structure, including when the evidence is inconclusive:
 
 ### Example request for an MCP-capable assistant
 
-> Investigate an observed Search Console impressions decline using only my connected mcp-gsc read tools. First confirm the exact property with `sites.list`/`sites.get`; ask for a property only if it cannot be resolved. Use finalized Pacific-calendar windows and keep the same Search surface and filters throughout. Start with `gsc-daily-onset-review`, then choose **at most one** of traffic-drop triage, query cohort, page cohort or country movement based on actual returned evidence and quota. Do not interpret missing rows as zero, infer a penalty or deindexing, or make any write, deployment or publication. End with measured changes, unknowns and one safe next check.
+> Investigate an observed Search Console impressions decline using only my connected mcp-gsc read tools. First resolve the exact property; ask for a property only if it cannot be resolved. Use finalized Pacific-calendar windows and keep the same Search surface and filters throughout. Start with `diagnostics.incident_timeline` (or `gsc-daily-onset-review` for a simple onset question), then choose **at most one** of query/page shift, traffic-drop triage, query cohort, page cohort or country movement based on comparable returned evidence and quota. Stop before follow-up on provisional or insufficient evidence. Do not interpret missing rows as zero, infer a penalty or deindexing, or make any write, deployment or publication. End with measured changes, unknowns and one safe next check.
 
 This is a guided investigation, **not** an automated monitor, a diagnosis of any named site, or evidence of a customer outcome. Prompt support depends on the MCP client, and live Google results are only available when the connected user authorizes and runs the read calls.

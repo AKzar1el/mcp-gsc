@@ -5,6 +5,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WRITE_TOOL_NAMES } from '../src/access-mode';
 import { createQuickWinsInputSchema } from '../src/quick-wins-schema';
+import { planIncidentTimeline } from '../src/incident-timeline';
+import { assertShiftWindows, shiftRequestBudget } from '../src/query-page-shift';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, '..');
@@ -181,6 +183,46 @@ test('visibility incident playbook links supported prompts and preserves read-on
     assert.ok(visibilityIncidentSource.includes(guardrail), `incident playbook lost guardrail: ${guardrail}`);
   }
 });
+test('incident playbook examples retain exact reporting scope, windows and bounded request budgets', () => {
+  const examples = [...visibilityIncidentSource.matchAll(/```json\s*([\s\S]*?)```/g)];
+  assert.equal(examples.length, 2);
+  const timeline = JSON.parse(examples[0][1]);
+  const shift = JSON.parse(examples[1][1]);
+  for (const tool of ['diagnostics.incident_timeline', 'diagnostics.query_page_shift']) {
+    assert.ok(visibilityIncidentSource.includes(`\`${tool}\``));
+    assert.ok(indexSource.includes(`'${tool}'`));
+  }
+  const plan = planIncidentTimeline(timeline);
+  assert.equal(plan.window_selection, 'explicit');
+  assert.equal(plan.search_analytics_request_budget, 2);
+  assert.ok(plan.control_query);
+  assert.equal(plan.aggregate_query, undefined);
+  assert.equal(shift.site_url, timeline.site_url);
+  assert.equal(shift.search_type, timeline.search_type);
+  assert.equal(shift.data_state, 'final');
+  assert.equal(timeline.data_state, shift.data_state);
+  const windows = {
+    earlier: { start: shift.earlier_start, end: shift.earlier_end },
+    later: { start: shift.later_start, end: shift.later_end },
+  };
+  assert.deepEqual(plan.baseline, { start_date: windows.earlier.start, end_date: windows.earlier.end });
+  assert.deepEqual(plan.incident, { start_date: windows.later.start, end_date: windows.later.end });
+  assert.deepEqual(assertShiftWindows(windows), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.deepEqual(plan.daily_query.dimensionFilterGroups, [{
+    groupType: 'and',
+    filters: [
+      { dimension: 'page', operator: 'contains', expression: shift.page_contains },
+      { dimension: 'device', operator: 'equals', expression: shift.device.toUpperCase() },
+    ],
+    filterLists: [{ dimension: 'country', expressions: shift.countries }],
+  }]);
+  assert.equal(shiftRequestBudget(shift.include_query_page, shift.source_pages), 4);
+  for (const safeguard of ['all_days_reported_and_final', 'partial_observed', 'insufficient_observations',
+    'preliminary_data_possible', 'Never sum query, page and query-page samples', 'Never drop a filter']) {
+    assert.ok(visibilityIncidentSource.includes(safeguard), `incident playbook lost safeguard: ${safeguard}`);
+  }
+});
+
 test('agency reporting walkthrough uses existing read-only tools and keeps client data in review', () => {
   assert.match(readmeSource, /\[Copy a read-only weekly client-brief workflow\]\(docs\/agency-weekly-report-example\.md\)/);
   for (const toolName of ['server.capabilities', 'sites.list', 'reports.weekly_digest', 'analytics.query']) {
