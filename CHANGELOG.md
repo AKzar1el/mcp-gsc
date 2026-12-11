@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Group successful non-indexed URL Inspection batch results by exact Google coverage-state label with ordered result positions and separate missing/omitted labels, enabling targeted triage without additional Google requests.
 - Add a local launcher `--check-config` preflight for environment syntax, callback and connection settings without starting a server or using Google OAuth state; reject invalid explicit access modes before launch.
 - Add an MCP-discoverable visibility incident review prompt with exact matched windows, prepared timeline and conditional comparison arguments, and explicit finality and quota stop rules.
 - Add a bounded read-only incident timeline with property verification, observed daily chronology, pooled metrics, and noncausal change-point evidence.

@@ -423,6 +423,14 @@ const INSPECTION_BATCH_OUTPUT_SCHEMA = {
     not_indexed: z.number().int().nonnegative(),
     unknown: z.number().int().nonnegative(),
   }).describe('Conservative indexed-state counts among successful inspections only. Failed requests are excluded; these counts are not property-wide index coverage.'),
+  not_indexed_coverage_groups: z.object({
+    groups: z.array(z.object({
+      coverage_state: z.string(),
+      result_positions: z.array(z.number().int().positive()),
+    })),
+    unavailable_positions: z.array(z.number().int().positive()),
+    omitted_positions: z.array(z.number().int().positive()),
+  }).optional().describe('Groups only successful not_indexed results by exact Google coverage-state label, ranked by group size. Positions are 1-based in results. Missing/blank labels are unavailable; oversized or budget-omitted labels are omitted. Absence of this summary means it could not fit the output budget, not zero affected URLs. Labels describe Google indexed-version evidence, not live-page root causes or property-wide coverage.'),
   raw_results_omitted_count: z.number().int().nonnegative().describe(
     'Number of successful URL inspections whose raw Google detail was omitted to keep this batch bounded.',
   ),
@@ -1011,7 +1019,7 @@ type InspectionBatchEntry = {
   error_truncated?: boolean;
 };
 
-function boundInspectionBatchPayload(entries: InspectionBatchEntry[]) {
+function boundInspectionBatchPayload(entries: InspectionBatchEntry[], includeCoverageGroups = false) {
   // Reserve MCP envelope headroom; bound text and structured payload equally.
   const byteBudget = STRUCTURED_RESULT_BYTE_BUDGET - 2_000;
   const encodedBytes = (value: unknown) =>
@@ -1031,11 +1039,39 @@ function boundInspectionBatchPayload(entries: InspectionBatchEntry[]) {
       default: indexStatusCounts.unknown += 1; break;
     }
   }
+  const buildCoverageGroups = (includeLabels: boolean) => {
+    const groups = new Map<string, number[]>();
+    const unavailable_positions: number[] = [];
+    const omitted_positions: number[] = [];
+    for (const [index, entry] of entries.entries()) {
+      if (entry.inspection_result === undefined || entry.index_status_summary?.indexed_state !== 'not_indexed') continue;
+      const position = index + 1;
+      const label = entry.index_status_summary.coverage_state;
+      if (label === undefined || label.trim().length === 0) {
+        unavailable_positions.push(position);
+      } else if (!includeLabels || encodedBytes(label) > 512) {
+        omitted_positions.push(position);
+      } else {
+        const positions = groups.get(label) ?? [];
+        positions.push(position);
+        groups.set(label, positions);
+      }
+    }
+    return {
+      groups: [...groups.entries()]
+        .map(([coverage_state, result_positions]) => ({ coverage_state, result_positions }))
+        .sort((a, b) => b.result_positions.length - a.result_positions.length),
+      unavailable_positions,
+      omitted_positions,
+    };
+  };
+  let coverageGroups: ReturnType<typeof buildCoverageGroups> | undefined;
   const makePayload = () => ({
     requested_count: entries.length,
     succeeded_count: entries.filter((entry) => entry.inspection_result !== undefined).length,
     failed_count: entries.filter((entry) => entry.inspection_result === undefined).length,
     index_status_counts: indexStatusCounts,
+    ...(coverageGroups !== undefined ? { not_indexed_coverage_groups: coverageGroups } : {}),
     raw_results_omitted_count: compact.filter((entry) => entry.inspection_result_omitted).length,
     note: URL_INSPECTION_SCOPE_NOTE,
     results: compact,
@@ -1059,6 +1095,14 @@ function boundInspectionBatchPayload(entries: InspectionBatchEntry[]) {
   }
   if (encodedBytes(makePayload()) > byteBudget) {
     throw new Error('URL Inspection result identifiers exceed the bounded response budget. Retry with shorter URLs or smaller batches.');
+  }
+
+  // Group from original successful summaries before raw details are restored,
+  // without sacrificing mandatory per-URL identities or normalized statuses.
+  if (includeCoverageGroups) {
+    coverageGroups = buildCoverageGroups(true);
+    if (encodedBytes(makePayload()) > byteBudget) coverageGroups = buildCoverageGroups(false);
+    if (encodedBytes(makePayload()) > byteBudget) coverageGroups = undefined;
   }
 
   // Restore raw Google data where the entire batch still fits. Earlier large
@@ -2706,7 +2750,7 @@ class GscMcpRuntime {
                 '2. The server exposes no remaining-budget counter in server.capabilities. It enforces a conservative limit of 20 URL inspections/user/day and reserves initial units for the whole batch before any Google call. Do not claim you independently verified the remaining safety budget or Google quota. If the server refuses the batch for budget or permission, stop without a provider request. Do not split or retry a refused batch to evade the guard. Transient retries consume additional per-URL units and may fail partway through a batch.',
                 '3. Once exact-property access is confirmed, call urls.inspect_many once using the exact site_url and ordered inspection_urls; let the server enforce the remaining budget. It processes URLs sequentially; results concern Google\'s indexed version and are not a live URL test. Do not repeat inspections without an independently justified reason and quota authorization.',
                 '4. Present one ordered row per requested URL. Report index_status_summary as indexed, not_indexed or unknown only for successful inspections. Report each error, omitted inspection result or missing field as unavailable/unknown evidence, never as not_indexed. index_status_counts summarizes successful inspections only; show failures separately, not as a property-wide index coverage percentage.',
-                '5. Review provider-returned coverageState, verdict, crawl/fetch state and Google-selected versus user-declared canonical only when present. A missing Search Analytics row or sitemap record is not evidence of deindexing; distinguish observed results from current-page HTTP/robots/noindex hypotheses requiring separate live checks.',
+                '5. Use not_indexed_coverage_groups when present to prioritize repeated exact Google coverage-state labels among successful not_indexed results; its 1-based positions refer to the ordered results. Keep unavailable_positions and omitted_positions separate, and never treat a missing summary as zero affected URLs. Review provider-returned coverageState, verdict, crawl/fetch state and Google-selected versus user-declared canonical only when present. Labels are indexed-version evidence, not confirmed live-page root causes. A missing Search Analytics row or sitemap record is not evidence of deindexing; distinguish observed results from current-page HTTP/robots/noindex hypotheses requiring separate live checks.',
                 'Never call indexing.request, indexing.remove, sitemap writes, or any mutation. Do not submit URLs to Google; this review cannot guarantee indexing or reindexing.',
                 'Report the exact property, per-URL evidence and unknown/errors, the minimum initial budget units requested (one per URL), and one prioritized safe next check. The batch response does not expose precise retry-unit consumption; do not invent a remaining quota balance or exact consumed total. Stop if access or quota is exhausted.',
               ].join('\n'),
@@ -2979,7 +3023,7 @@ class GscMcpRuntime {
       'urls.inspect_many',
       {
         title: 'Inspect multiple URLs',
-        description: `Inspect the versions of up to 10 URLs currently known in Google's index from one Search Console property. Each successful item includes a normalized index-status summary, and index_status_counts totals indexed/not_indexed/unknown results among successful inspections only (not property-wide coverage); failed requests are reported separately. Raw Google details are included when the bounded response budget allows, otherwise inspection_result_omitted marks the affected item. This API does not run live URL tests. Each URL reserves one initial unit of the shared URL-inspection safety budget; transient Google retries reserve an additional unit per attempt before calling Google again. Requests inspect URLs sequentially and preserve input order; a Google-access revocation prevents any subsequent inspection from starting. Use this for a small group of important or debugging-target URLs; do not use it to crawl an entire site.`,
+        description: `Inspect the versions of up to 10 URLs currently known in Google's index from one Search Console property. Each successful item includes a normalized index-status summary, and index_status_counts totals indexed/not_indexed/unknown results among successful inspections only (not property-wide coverage); failed requests are reported separately. When the response budget allows, not_indexed_coverage_groups groups known not_indexed results by exact provider coverage label using 1-based result positions, separating missing and omitted labels without extra Google reads. Labels are not confirmed live-page root causes. Raw Google details are included when the bounded response budget allows, otherwise inspection_result_omitted marks the affected item. This API does not run live URL tests. Each URL reserves one initial unit of the shared URL-inspection safety budget; transient Google retries reserve an additional unit per attempt before calling Google again. Requests inspect URLs sequentially and preserve input order; a Google-access revocation prevents any subsequent inspection from starting. Use this for a small group of important or debugging-target URLs; do not use it to crawl an entire site.`,
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           inspection_urls: z
@@ -3034,7 +3078,7 @@ class GscMcpRuntime {
           ...(result.error !== undefined ? { error: result.error } : {}),
         }));
 
-        const payload = boundInspectionBatchPayload(results);
+        const payload = boundInspectionBatchPayload(results, true);
         return toolResponse(JSON.stringify(payload), payload);
       },
     );

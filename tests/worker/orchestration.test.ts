@@ -1966,6 +1966,9 @@ describe('Worker orchestration', () => {
       expect(guidance).not.toContain('confirm the remaining per-user URL Inspection safety budget');
       expect(guidance).not.toContain('actual inspection quota consumption');
       expect(guidance).toContain('index_status_counts');
+      expect(guidance).toContain('not_indexed_coverage_groups');
+      expect(guidance).toContain('never treat a missing summary as zero affected URLs');
+      expect(guidance).toContain('not confirmed live-page root causes');
       expect(guidance).toContain('unknown');
       expect(guidance).toContain('not_indexed');
       expect(guidance).toContain('not a live URL test');
@@ -4634,6 +4637,78 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('groups known non-indexed URLs by exact provider coverage label without extra reads', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: {
+        idFromName: (name: string) => name,
+        get: () => ({ take }),
+      } } as unknown as Env,
+      { google_id: 'coverage-group-user', email: 'coverage-group@example.test' },
+      { getAccessToken: async () => 'test-access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['urls.inspect_many'].handler;
+    const originalFetch = globalThis.fetch;
+    const inspectionUrls = Array.from({ length: 10 }, (_, i) => `https://example.com/${i + 1}`);
+    const statuses = [
+      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed' },
+      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed' },
+      { verdict: 'FAIL', coverageState: 'Crawled - currently not indexed' },
+      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed' },
+      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed' },
+      { verdict: 'NEUTRAL' },
+      { verdict: 'FAIL', coverageState: 'x'.repeat(1_000) },
+      undefined,
+      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed' },
+      { verdict: 'FAIL', coverageState: '   ' },
+    ];
+    let providerCalls = 0;
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        providerCalls += 1;
+        const url = (JSON.parse(String(init?.body)) as { inspectionUrl: string }).inspectionUrl;
+        const status = statuses[inspectionUrls.indexOf(url)];
+        return status
+          ? response({ inspectionResult: { indexStatusResult: status } })
+          : new Response('not found', { status: 404 });
+      };
+      const result = await handler({
+        site_url: 'sc-domain:example.com',
+        inspection_urls: inspectionUrls,
+      }) as {
+        content: Array<{ text: string }>;
+        structuredContent: {
+          index_status_counts: { indexed: number; not_indexed: number; unknown: number };
+          not_indexed_coverage_groups: unknown;
+          failed_count: number;
+          results: Array<{ inspection_url: string }>;
+        };
+      };
+      const payload = result.structuredContent;
+      expect(payload.index_status_counts).toEqual({ indexed: 1, not_indexed: 7, unknown: 1 });
+      expect(payload.failed_count).toBe(1);
+      expect(payload.results.map((entry) => entry.inspection_url)).toEqual(inspectionUrls);
+      expect(payload.not_indexed_coverage_groups).toEqual({
+        groups: [
+          { coverage_state: 'Crawled - currently not indexed', result_positions: [1, 3] },
+          { coverage_state: 'Discovered - currently not indexed', result_positions: [2] },
+          { coverage_state: 'crawled - currently not indexed', result_positions: [9] },
+        ],
+        unavailable_positions: [6, 10],
+        omitted_positions: [7],
+      });
+      expect(JSON.parse(result.content[0].text).not_indexed_coverage_groups).toEqual(payload.not_indexed_coverage_groups);
+      expect(providerCalls).toBe(10);
+      expect(take).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('bounds large URL Inspection batches while preserving every URL status', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const limiter = {
@@ -4692,6 +4767,7 @@ describe('Worker orchestration', () => {
           succeeded_count: number;
           failed_count: number;
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
+          not_indexed_coverage_groups: unknown;
           raw_results_omitted_count: number;
           results: Array<{
             inspection_url: string;
@@ -4709,6 +4785,11 @@ describe('Worker orchestration', () => {
       expect(payload.succeeded_count).toBe(4);
       expect(payload.failed_count).toBe(1);
       expect(payload.index_status_counts).toEqual({ indexed: 2, not_indexed: 1, unknown: 1 });
+      expect(payload.not_indexed_coverage_groups).toEqual({
+        groups: [{ coverage_state: 'Submitted and indexed', result_positions: [4] }],
+        unavailable_positions: [],
+        omitted_positions: [],
+      });
       expect(payload.results.map((entry) => entry.inspection_url)).toEqual(inspectionUrls);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'indexed')).toHaveLength(2);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'not_indexed')).toHaveLength(1);
