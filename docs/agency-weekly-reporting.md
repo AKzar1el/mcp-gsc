@@ -81,6 +81,8 @@ Within each list, Google ORs values; across lists and the page filter it ANDs di
 
 The comparison tool covers only keys present in both bounded period responses. **A missing row is not zero**. Google's Search Analytics API may return top rows rather than a complete dataset. Average position is an aggregate metric, not a current SERP rank or an exact page placement. A change in clicks or impressions does not establish that an SEO edit, algorithm change, or competitor caused it.
 
+The digest already includes current-period CTR and average Search Console position for returned landing pages, including its zero-click page candidates. These figures come from the same bounded page response, not an additional API read. CTR is unavailable with zero impressions; position is unavailable without an impression-backed provider value. Use the context to decide whether a scoped query/page follow-up is worthwhile, not as evidence of page-level week-over-week movement or a reason to edit a snippet automatically. In a preliminary or incomplete snapshot, treat the metrics as observations only.
+
 ### 4. Prepare a human-reviewed report
 
 Use this reusable skeleton, filling values only from independently returned tool data:

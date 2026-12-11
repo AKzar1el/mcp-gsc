@@ -34,6 +34,8 @@ interface PageRow {
   page: string;
   clicks: number;
   impressions: number;
+  ctr: number;
+  position: number | null;
 }
 
 type MoverType = 'rising' | 'falling' | 'new_impressions';
@@ -325,7 +327,7 @@ export async function generateWeeklyDigest(
     if (pages.length > 0) {
       lines.push('', '## Selected returned page rows (not exhaustive)');
       for (const page of pages) {
-        lines.push(`- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`);
+        lines.push(`- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions, ${formatPageSearchContext(page)}`);
       }
     }
     const queries = identifiedQueries.slice(0, 3);
@@ -398,7 +400,7 @@ export async function generateWeeklyDigest(
         '',
         '## Selected returned page rows (not exhaustive)',
         ...identifiedPages.slice(0, 3).map((page) =>
-          `- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`),
+          `- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions, ${formatPageSearchContext(page)}`),
       ] : []),
       ...(identifiedQueries.length > 0 ? [
         '',
@@ -529,7 +531,13 @@ function rowsToPages(rows: SearchAnalyticsRow[]): PageRow[] {
     page: r.keys?.[0] ?? '',
     clicks: r.clicks,
     impressions: r.impressions,
+    ctr: r.ctr,
+    position: observedPosition(r) ?? null,
   }));
+}
+
+function formatPageSearchContext(page: PageRow): string {
+  return `CTR ${formatCtr(page)}, average Search Console position ${page.position === null ? 'unavailable' : formatPosition(page.position)}`;
 }
 
 function computeMovers(current: QueryRow[], prev: QueryRow[]): Movers {
@@ -950,7 +958,7 @@ function renderMarkdown(data: {
         ? p.page
         : path;
       lines.push(
-        `- ${topPageMarkdown(p.page, displayPage)} — ${formatNumber(p.clicks)} clicks, ${formatNumber(p.impressions)} times shown.`,
+        `- ${topPageMarkdown(p.page, displayPage)} — ${formatNumber(p.clicks)} clicks, ${formatNumber(p.impressions)} times shown, ${formatPageSearchContext(p)}.`,
       );
     }
   }
@@ -965,10 +973,10 @@ function renderMarkdown(data: {
   if (noClickPages.length > 0) {
     lines.push('### Returned pages with impressions but no clicks');
     lines.push('');
-    lines.push('> These candidates appear only in the up-to-10 returned page rows (not exhaustive). Missing pages are not zero; inspect matching queries and page-level context before changing content.');
+    lines.push('> These candidates appear only in the up-to-10 returned page rows (not exhaustive). Missing pages are not zero; average Search Console position is not a live rank. Inspect matching queries and page-level context before changing content.');
     lines.push('');
     for (const page of noClickPages) {
-      lines.push(`- ${topPageMarkdown(page.page, page.page)} — ${formatNumber(page.impressions)} impressions, 0 observed clicks.`);
+      lines.push(`- ${topPageMarkdown(page.page, page.page)} — ${formatNumber(page.impressions)} impressions, 0 observed clicks, ${formatPageSearchContext(page)}.`);
     }
     lines.push('');
   }
