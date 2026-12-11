@@ -3184,6 +3184,20 @@ describe('Worker orchestration', () => {
       });
       expect(exact.messages[0].content.text).toContain('"query":"Technical SEO"');
       expect(exact.messages[0].content.text).toContain('case-sensitive');
+      const focused = await prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.com/de/Guide',
+      });
+      expect(focused.messages[0].content.text).toContain('"focus_page_url":"https://example.com/de/Guide"');
+      expect(focused.messages[0].content.text).toContain('not a Google-side page filter');
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.net/de/Guide',
+      })).rejects.toThrow();
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.com/de/Guide', page_contains: '/de/',
+      })).rejects.toThrow(/focus_page_url/);
       await expect(prompts['gsc-query-overlap-review'].handler({
         site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
         query: 'Technical SEO', query_contains: 'seo',
@@ -8056,6 +8070,89 @@ describe('Worker orchestration', () => {
       expect(requests[2]).toBeUndefined();
       expect(defaultResult.structuredContent.candidates).toHaveLength(2);
       expect(requests).toHaveLength(3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('focuses overlap candidates on one exact page without removing competing pages from the denominator', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'cannibal-focus-user', email: 'cannibal-focus@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const focus = 'https://example.com/de/Guide';
+    const rows = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        keys: ['target topic', 'https://example.com/en/competitor-' + i], impressions: 200,
+      })),
+      { keys: ['target topic', focus], impressions: 100 },
+      { keys: ['target topic', 'https://example.com/de/guide'], impressions: 50 },
+      { keys: ['other topic', 'https://example.com/en/a'], impressions: 2000 },
+      { keys: ['other topic', 'https://example.com/en/b'], impressions: 1000 },
+      { keys: ['case mismatch', 'https://example.com/de/guide'], impressions: 500 },
+      { keys: ['case mismatch', 'https://example.com/en/b'], impressions: 500 },
+      { keys: ['below threshold', focus], impressions: 1 },
+      { keys: ['below threshold', 'https://example.com/en/b'], impressions: 500 },
+      { keys: ['below threshold', 'https://example.com/en/c'], impressions: 500 },
+      { keys: ['second target topic', focus], impressions: 100 },
+      { keys: ['second target topic', 'https://example.com/en/b'], impressions: 150 },
+    ].map((row) => ({ ...row, clicks: 10, ctr: 0.05, position: 12 }));
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date: '2026-07-01',
+      end_date: '2026-07-31',
+      min_impressions: 1,
+      min_page_percentage: 1,
+      focus_page_url: focus,
+      limit: 1,
+      start_row: 0,
+    };
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toBe(
+          'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query',
+        );
+        const body = JSON.parse(String(init?.body));
+        expect(body.dimensions).toEqual(['query', 'page']);
+        expect(body.dimensionFilterGroups).toBeUndefined();
+        requests += 1;
+        return response({ rows });
+      };
+      const read = async (start_row: number) => (await registered['insights.cannibalization'].handler({
+        ...args, start_row,
+      })) as { structuredContent: {
+        focus_page_url: string;
+        scope_note: string;
+        candidates: Array<{ query: string; total_impressions: number; page_count: number; pages_truncated: boolean; pages: Array<{ page: string; impression_share: number }> }>;
+        result_page: { total_count: number; next_start_row?: number; has_more: boolean };
+      } };
+      const first = (await read(0)).structuredContent;
+      expect(first.focus_page_url).toBe(focus);
+      expect(first.scope_note).toContain('not a Google-side page filter');
+      expect(first.result_page).toMatchObject({ total_count: 2, next_start_row: 1, has_more: true });
+      expect(first.candidates).toHaveLength(1);
+      expect(first.candidates[0]).toMatchObject({
+        query: 'target topic', total_impressions: 2150, page_count: 12, pages_truncated: true,
+      });
+      expect(first.candidates[0].pages[0]).toMatchObject({ page: focus, impression_share: 4.7 });
+      expect(first.candidates[0].pages.some((page) => page.page.includes('/en/'))).toBe(true);
+      const second = (await read(1)).structuredContent;
+      expect(second.candidates.map((candidate) => candidate.query)).toEqual(['second target topic']);
+      expect(second.result_page).toMatchObject({ total_count: 2, has_more: false });
+      expect(requests).toBe(2);
+      await expect(registered['insights.cannibalization'].handler({
+        ...args, focus_page_url: 'https://other.example.net/guide',
+      })).rejects.toThrow();
+      await expect(registered['insights.cannibalization'].handler({
+        ...args, page_contains: '/de/',
+      })).rejects.toThrow(/focus_page_url/);
+      expect(requests).toBe(2);
     } finally {
       globalThis.fetch = originalFetch;
     }
