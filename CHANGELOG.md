@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let the read-only weekly client-report MCP prompt guide bounded multi-country and multi-device digests without narrowing the combined Search Console segment or implying that single-value drilldowns retain those filters.
 
 ### Changed
+- Give the visibility incident playbook copyable, matched-scope timeline and query/page shift calls with explicit coverage, finality and request-budget decisions.
 - Guide the bundled search-opportunities skill through exact query/page and combined searcher filters, with a copyable read-only example, provider-finality stop conditions and quota-aware follow-ups.
 - Advertise a read-only default for clients honoring MCP Registry environment metadata without changing the legacy implicit launcher fallback or existing privileged configurations.
 - Keep the selected `query_contains` topic and `page_contains` URL section in `gsc-quick-win-review` follow-up guidance: exact-page `insights.page_queries` retains the topic, while exact-query `insights.query_pages` retains the URL-section filter and original country/device scope.
