@@ -1240,7 +1240,7 @@ const TOOL_CATALOG = [
   {
     name: 'diagnostics.query_page_shift',
     description:
-      'Diagnose bounded observed query, page, and optional exact query-page key shifts between two explicit periods. Separates matched-key average-position deterioration from changed returned-key mix, without imputing absent keys as zero or claiming property-wide totals. Uses up to 12 shared-rate-limited Search Analytics requests and no new OAuth scopes.',
+      'Diagnose bounded observed query, page, and optional exact query-page key shifts between two explicit periods. Supports exact query or page_url instead of substrings and combined countries/devices in the same scope on every read. Separates matched-key average-position deterioration from changed returned-key mix, without imputing absent keys as zero or claiming property-wide totals. Uses up to 12 shared-rate-limited Search Analytics requests and no new OAuth scopes.',
   },
   {
     name: 'reports.weekly_digest',
@@ -4768,7 +4768,7 @@ class GscMcpRuntime {
       {
         title: 'Diagnose Query/Page Visibility Shift',
         description:
-          'Compare exact returned query, page and (optionally) query-page keys in nonoverlapping earlier/later Search Console windows. Returns measured within-key click, impression and average-position changes separately from observed one-period-only key samples. Missing Google rows are not zero traffic, lost rankings, or deindexing. Only Web/Image/Video/Search News tab have compatible query grouping. Default finalized rows; all may be preliminary. Each API call is row-bounded; requests are charged to the shared Search Analytics quota.',
+          'Compare exact returned query, page and (optionally) query-page keys in nonoverlapping earlier/later Search Console windows. Preserve exact query/page or substring scope and single or combined searcher countries/devices across all reads. Returns measured within-key click, impression and average-position changes separately from observed one-period-only key samples. Missing Google rows are not zero traffic, lost rankings, or deindexing. Only Web/Image/Video/Search News tab have compatible query grouping. Default finalized rows; all may be preliminary. Each API call is row-bounded; requests are charged to the shared Search Analytics quota.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           earlier_start: SEARCH_CONSOLE_DATE_SCHEMA.describe(searchConsoleDateDescription('Inclusive start of earlier baseline, Pacific Search Console date.')),
@@ -4778,9 +4778,18 @@ class GscMcpRuntime {
           search_type: z.enum(['web', 'image', 'video', 'news']).default('web'),
           data_state: z.enum(['final', 'all']).default('final').describe('Finalized-only by default; all may include preliminary data in both periods.'),
           country: z.string().regex(/^[A-Za-z]{3}$/).optional().describe('Optional three-letter ISO alpha-3 searcher country.'),
+          countries: z.array(z.string().regex(/^[A-Za-z]{3}$/)).min(1).max(10)
+            .refine((values) => new Set(values.map((value) => value.toUpperCase())).size === values.length, 'Country list cannot contain duplicates.')
+            .optional().describe('Optional 1-10 distinct searcher countries, ORed at Google. Use instead of country.'),
           device: z.enum(['desktop', 'mobile', 'tablet']).optional(),
+          devices: z.array(z.enum(['desktop', 'mobile', 'tablet'])).min(1).max(3)
+            .refine((values) => new Set(values).size === values.length, 'Device list cannot contain duplicates.')
+            .optional().describe('Optional 1-3 distinct searcher devices, ORed at Google. Use instead of device.'),
           query_contains: z.string().min(1).max(256).optional().describe('Optional Google-side substring filter on query; applied to both periods.'),
+          query: z.string().min(1).max(256).refine((value) => value.trim().length > 0, 'Exact query cannot be blank.')
+            .optional().describe('Optional case-sensitive exact query, preserved verbatim across all reads. Use instead of query_contains.'),
           page_contains: z.string().min(1).max(2048).optional().describe('Optional Google-side substring filter on page URL; applied to both periods.'),
+          page_url: EXACT_PAGE_URL_SCHEMA.optional().describe('Optional case-sensitive exact page URL belonging to site_url, preserved across all reads. Use instead of page_contains.'),
           include_query_page: z.boolean().default(true).describe('Include costly query-page tuple observations (default true); false limits to separate query and page views.'),
           source_rows_per_page: z.number().int().min(10).max(SHIFT_MAX_SOURCE_ROWS_PER_PAGE).default(100),
           source_pages: z.number().int().min(1).max(SHIFT_MAX_SOURCE_PAGES).default(1).describe('Maximum provider pages per dimension and period; 2 incurs the higher shared request budget.'),
@@ -4793,10 +4802,15 @@ class GscMcpRuntime {
       async ({
         site_url,
         earlier_start, earlier_end, later_start, later_end,
-        search_type, data_state, country, device,
-        query_contains, page_contains, include_query_page,
+        search_type, data_state, country, countries, device, devices,
+        query_contains, query, page_contains, page_url, include_query_page,
         source_rows_per_page, source_pages, min_impressions_per_period, result_limit,
       }) => {
+        if (country && countries) return toolError('Use country or countries, not both.');
+        if (device && devices) return toolError('Use device or devices, not both.');
+        if (query !== undefined && query_contains !== undefined) return toolError('Use query or query_contains, not both.');
+        if (page_url && page_contains) return toolError('Use page_url or page_contains, not both.');
+        if (page_url) assertUrlWithinSearchConsoleProperty(page_url, site_url, 'page_url');
         const windows = {
           earlier: { start: earlier_start, end: earlier_end },
           later: { start: later_start, end: later_end },
@@ -4814,9 +4828,15 @@ class GscMcpRuntime {
         if (country) filters.push({ dimension: 'country', operator: 'equals', expression: country.toUpperCase() });
         if (device) filters.push({ dimension: 'device', operator: 'equals', expression: device.toUpperCase() });
         if (query_contains) filters.push({ dimension: 'query', operator: 'contains', expression: query_contains });
+        if (query !== undefined) filters.push({ dimension: 'query', operator: 'equals', expression: query });
         if (page_contains) filters.push({ dimension: 'page', operator: 'contains', expression: page_contains });
-        const dimensionFilterGroups = filters.length > 0
-          ? [{ groupType: 'and' as const, filters }]
+        if (page_url) filters.push({ dimension: 'page', operator: 'equals', expression: page_url });
+        const filterLists = [
+          ...(countries ? [{ dimension: 'country' as const, expressions: countries.map((value) => value.toUpperCase()) }] : []),
+          ...(devices ? [{ dimension: 'device' as const, expressions: devices.map((value) => value.toUpperCase()) }] : []),
+        ];
+        const dimensionFilterGroups = filters.length > 0 || filterLists.length > 0
+          ? [{ groupType: 'and' as const, filters, ...(filterLists.length ? { filterLists } : {}) }]
           : undefined;
         const dimensions = include_query_page ? SHIFT_DIMENSIONS : SHIFT_DIMENSIONS.slice(0, 2);
         // Validate every scope before requesting credentials or shared quota.
@@ -4867,9 +4887,13 @@ class GscMcpRuntime {
           dataState: data_state,
           filters: {
             ...(country ? { country: country.toUpperCase() } : {}),
+            ...(countries ? { countries: countries.map((value) => value.toUpperCase()) } : {}),
             ...(device ? { device } : {}),
+            ...(devices ? { devices } : {}),
             ...(query_contains ? { query_contains } : {}),
+            ...(query !== undefined ? { query } : {}),
             ...(page_contains ? { page_contains } : {}),
+            ...(page_url ? { page_url } : {}),
           },
           windows, sources, rowsPerPage: source_rows_per_page,
           sourcePages: source_pages, includeQueryPage: include_query_page,

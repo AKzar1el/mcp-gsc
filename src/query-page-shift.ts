@@ -91,6 +91,8 @@ export const QUERY_PAGE_SHIFT_OUTPUT_SCHEMA = {
   filters: z.object({
     country: z.string().nullable(), device: z.string().nullable(),
     query_contains: z.string().nullable(), page_contains: z.string().nullable(),
+    countries: z.array(z.string()).nullable(), devices: z.array(z.string()).nullable(),
+    query: z.string().nullable(), page_url: z.string().nullable(),
   }),
   periods: z.object({
     earlier: z.object({ start: z.string(), end: z.string(), days: z.number().int() }),
@@ -402,7 +404,10 @@ export function buildShiftReport(input: {
   siteUrl: string;
   searchType: 'web' | 'image' | 'video' | 'news';
   dataState: 'final' | 'all';
-  filters: { country?: string; device?: string; query_contains?: string; page_contains?: string };
+  filters: {
+    country?: string; device?: string; query_contains?: string; page_contains?: string;
+    countries?: string[]; devices?: string[]; query?: string; page_url?: string;
+  };
   windows: ShiftWindows;
   sources: ShiftAnalysisInput[];
   rowsPerPage: number;
@@ -439,6 +444,10 @@ export function buildShiftReport(input: {
       device: input.filters.device ?? null,
       query_contains: input.filters.query_contains ?? null,
       page_contains: input.filters.page_contains ?? null,
+      countries: input.filters.countries ?? null,
+      devices: input.filters.devices ?? null,
+      query: input.filters.query ?? null,
+      page_url: input.filters.page_url ?? null,
     },
     periods: {
       earlier: { ...input.windows.earlier, days: periods.earlierDays },
