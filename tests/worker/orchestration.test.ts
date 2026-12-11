@@ -3295,6 +3295,7 @@ describe('Worker orchestration', () => {
     expect(comparison?.description).toContain('min_impressions_per_period');
     expect(comparison?.description).toContain('min_baseline_clicks');
     expect(comparison?.description).toContain('min_absolute_click_change');
+    expect(comparison?.description).toContain('observed_common_rows_movement');
     expect(comparison?.description).toContain('before pagination');
     expect(comparison?.description).toContain('Discover');
   });
@@ -6618,6 +6619,7 @@ describe('Worker orchestration', () => {
         dimension: 'page', search_type: 'webMultimodal',
       }, 100);
       expect(compare).not.toContain('Output validation error');
+      expect(compare).toContain('observed_common_rows_movement');
       expect(providerTypes).toEqual(['webMultimodal', 'webMultimodal', 'webMultimodal']);
     } finally {
       globalThis.fetch = originalFetch;
@@ -9872,6 +9874,7 @@ describe('Worker orchestration', () => {
     })._registeredTools;
     const originalFetch = globalThis.fetch;
     const analyticsRequests: Array<Record<string, unknown>> = [];
+    let disjoint = false;
     const filters = [
       {
         groupType: 'and',
@@ -9903,7 +9906,7 @@ describe('Worker orchestration', () => {
           return response({
             rows: [
               {
-                keys: ['example query'],
+                keys: [disjoint ? String(body.startDate) : 'example query'],
                 clicks: 10,
                 impressions: 100,
                 ctr: 0.1,
@@ -9952,6 +9955,13 @@ describe('Worker orchestration', () => {
             period_a: { clicks: number; impressions: number };
             period_b: { clicks: number; impressions: number };
             diff: { clicks: number; impressions: number };
+            note: string;
+          };
+          observed_common_rows_movement: {
+            basis: string;
+            compared_row_count: number;
+            clicks: Record<string, number>;
+            impressions: Record<string, number>;
             note: string;
           };
           period_comparability: {
@@ -10004,6 +10014,12 @@ describe('Worker orchestration', () => {
         preliminary_data_possible: false,
       });
       expect(result.structuredContent.comparisons.map((item) => item.key)).toEqual(['example query']);
+      expect(result.structuredContent.observed_common_rows_movement).toMatchObject({
+        basis: 'raw_period_totals',
+        compared_row_count: 1,
+        clicks: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 1, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+        impressions: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 1, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+      });
       expect(result.structuredContent.observed_dimension_overlap).toMatchObject({
         // Positionless rows are still observed keys, even if absent in the other period.
         period_a_count: 5,
@@ -10069,6 +10085,7 @@ describe('Worker orchestration', () => {
       expect(unequal.structuredContent.observed_dimension_overlap.sample_limit).toBe(5);
       expect(unequal.structuredContent.observed_dimension_overlap.note).toContain('up to 5');
 
+      disjoint = true;
       const overlapping = (await tools['analytics.compare'].handler({
         site_url: 'sc-domain:example.com',
         start_date_a: '2026-09-01', end_date_a: '2026-09-07',
@@ -10082,6 +10099,13 @@ describe('Worker orchestration', () => {
         periods_overlap: true,
       });
       expect(overlapping.structuredContent.period_comparability.note).toContain('overlap');
+      expect(overlapping.structuredContent.comparisons).toEqual([]);
+      expect(overlapping.structuredContent.observed_common_rows_movement).toMatchObject({
+        compared_row_count: 0,
+        clicks: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 0, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+        impressions: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 0, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+      });
+      expect(overlapping.structuredContent.observed_common_rows_movement.note).toContain('no comparable evidence');
       expect(analyticsRequests).toHaveLength(6);
     } finally {
       globalThis.fetch = originalFetch;
@@ -10127,12 +10151,28 @@ describe('Worker orchestration', () => {
         structuredContent: {
           comparisons: Array<{ key: string }>;
           comparison_note: string;
+          observed_common_rows_movement: {
+            basis: string;
+            compared_row_count: number;
+            clicks: Record<string, number>;
+            impressions: Record<string, number>;
+            note: string;
+          };
           result_page: { next_start_row?: number };
         };
       };
       const defaultOrder = await tools['analytics.compare'].handler(args) as ComparisonResult;
       expect(defaultOrder.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw winner', 'daily winner']);
+      const movement = defaultOrder.structuredContent.observed_common_rows_movement;
+      expect(movement).toMatchObject({
+        basis: 'raw_period_totals',
+        compared_row_count: 2,
+        clicks: { gaining_rows: 1, losing_rows: 1, unchanged_rows: 0, gross_gain: 28, gross_loss: 60, largest_loss: 60 },
+        impressions: { gaining_rows: 1, losing_rows: 1, unchanged_rows: 0, gross_gain: 280, gross_loss: 600, largest_loss: 600 },
+      });
+      expect(movement.note).toContain('unequal');
+      expect(movement.note).toContain('not property-wide');
       const dailyOrder = await tools['analytics.compare'].handler({
         ...args, sort_by: 'absolute_daily_click_change',
       }) as ComparisonResult;
@@ -10140,11 +10180,13 @@ describe('Worker orchestration', () => {
         .toEqual(['daily winner', 'raw winner']);
       expect(dailyOrder.structuredContent.comparison_note)
         .toContain('sort_by=absolute_daily_click_change');
+      expect(dailyOrder.structuredContent.observed_common_rows_movement).toEqual(movement);
       const secondPage = await tools['analytics.compare'].handler({
         ...args, sort_by: 'absolute_daily_click_change', start_row: 1, limit: 1,
       }) as ComparisonResult;
       expect(secondPage.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw winner']);
+      expect(secondPage.structuredContent.observed_common_rows_movement).toEqual(movement);
       expect(requests).toHaveLength(6);
       expect(requests.map((request) => request.startRow ?? 0)).toEqual([0, 0, 0, 0, 0, 0]);
     } finally {
@@ -10196,6 +10238,10 @@ describe('Worker orchestration', () => {
       type Result = { structuredContent: {
         comparisons: Array<{ key: string; diff: { clicks_percentage: number | null } }>;
         comparison_note: string;
+        observed_common_rows_movement: {
+          compared_row_count: number;
+          clicks: Record<string, number>;
+        };
         min_baseline_clicks: number;
         min_absolute_click_change: number;
         result_page: { next_start_row?: number };
@@ -10203,6 +10249,10 @@ describe('Worker orchestration', () => {
       const sorted = await tools['analytics.compare'].handler({ ...args, limit: 10 }) as Result;
       expect(sorted.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['relative leader', 'loss leader', 'raw leader', 'fine winner', 'fine loser']);
+      expect(sorted.structuredContent.observed_common_rows_movement).toMatchObject({
+        compared_row_count: 7,
+        clicks: { gaining_rows: 5, losing_rows: 1, unchanged_rows: 1, gross_gain: 162, gross_loss: 4, largest_loss: 4 },
+      });
       expect(sorted.structuredContent.comparisons[0].diff.clicks_percentage).toBe(200);
       expect(sorted.structuredContent.comparisons[3].diff.clicks_percentage)
         .toBe(sorted.structuredContent.comparisons[4].diff.clicks_percentage);
@@ -10218,6 +10268,8 @@ describe('Worker orchestration', () => {
       expect(floor.structuredContent.min_absolute_click_change).toBe(2);
       expect(floor.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw leader']);
+      expect(floor.structuredContent.observed_common_rows_movement)
+        .toEqual(sorted.structuredContent.observed_common_rows_movement);
       expect(floor.structuredContent.comparison_note).toContain('min_baseline_clicks=20');
       expect(floor.structuredContent.comparison_note).toContain('min_absolute_click_change=2');
       expect(requests).toHaveLength(6);
