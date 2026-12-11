@@ -56,6 +56,7 @@ test('npm package includes the workflow and setup guides linked from its documen
     'docs/agency-weekly-reporting.md',
     'docs/agency-weekly-report-example.md',
     'docs/visibility-incident-investigation.md',
+    'docs/indexing-triage-workflow.md',
     'docs/windsurf.md',
   ]) {
     assert.ok(paths.has(path), `npm package must include ${path}`);
@@ -78,7 +79,9 @@ const cursorSkills = [
   {
     path: 'skills/gsc-indexing-triage/SKILL.md',
     name: 'gsc-indexing-triage',
-    requiredTerms: ['urls.inspect', 'indexing.request', 'not a live URL test'],
+    requiredTerms: ['urls.inspect', 'indexing.request', 'not a live URL test',
+      'not_indexed_coverage_groups', '1-based positions', 'unavailable_positions',
+      'omitted_positions', 'health_summary', 'Do not split or repeat a refused batch'],
   },
   {
     path: 'skills/gsc-search-opportunities/SKILL.md',
@@ -1194,6 +1197,28 @@ test('URL inspection guidance routes bounded multi-URL work to the batch tool', 
     /urls\.inspect_many[^\n]*sequentially/i,
     'README must document sequential URL inspection',
   );
+});
+
+test('indexing triage guide has an internally consistent ordered batch example', () => {
+  const guide = readFileSync(resolve(projectRoot, 'docs/indexing-triage-workflow.md'), 'utf8');
+  assert.match(readmeSource, /docs\/indexing-triage-workflow\.md/);
+  assert.match(guide, /illustrative, fabricated response summary/);
+  const examples = [...guide.matchAll(/```json\s*([\s\S]*?)```/g)].map((match) => JSON.parse(match[1]));
+  assert.equal(examples.length, 2);
+  const [request, response] = examples;
+  assert.equal(new Set(request.inspection_urls).size, request.inspection_urls.length);
+  assert.equal(request.inspection_urls.length, response.requested_count);
+  assert.equal(response.succeeded_count + response.failed_count, response.requested_count);
+  const counts = response.index_status_counts;
+  assert.equal(counts.indexed + counts.not_indexed + counts.unknown, response.succeeded_count);
+  const groups = response.not_indexed_coverage_groups;
+  const positions = [...groups.groups.flatMap((group: { result_positions: number[] }) => group.result_positions),
+    ...groups.unavailable_positions, ...groups.omitted_positions];
+  assert.equal(new Set(positions).size, counts.not_indexed);
+  assert.equal(positions.length, counts.not_indexed);
+  assert.ok(positions.every((position) => Number.isInteger(position) && position >= 1 && position <= response.requested_count));
+  assert.match(guide, /do not split the batch to evade the guard/i);
+  assert.match(guide, /Do not add repeated summaries across pages/);
 });
 
 test('agency weekly reporting guide provides a reproducible read-only client workflow', () => {
