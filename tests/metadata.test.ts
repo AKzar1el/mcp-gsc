@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WRITE_TOOL_NAMES } from '../src/access-mode';
+import { createQuickWinsInputSchema } from '../src/quick-wins-schema';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, '..');
@@ -83,6 +84,8 @@ const cursorSkills = [
     requiredTerms: [
       'insights.quick_wins', 'insights.cannibalization', 'not guaranteed exhaustive',
       'page_contains', 'query_contains', 'country', 'before pagination', 'not a page language',
+      'page_url', 'exact case-sensitive text', 'filterLists', 'preliminary_data_possible',
+      'stop before optional follow-up reads', 'Do not turn a missing row into zero traffic',
     ],
   },
 ] as const;
@@ -137,6 +140,27 @@ test('weekly review skill maps exact and plural digest scope into the analytics 
   assert.match(source, /Withhold week-over-week comparisons, mover conclusions and SEO action recommendations, and stop before optional follow-up reads/);
   assert.match(source, /For an exact query, use `analytics.query` with the original query equality and all other filters/);
   assert.match(source, /If the finalized digest answers the question, report it directly/);
+});
+test('search opportunity skill provides a schema-valid exact-query multi-segment workflow', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'opportunity skill must include a copyable tool example');
+  const args = createQuickWinsInputSchema().parse(JSON.parse(example[1]));
+  assert.equal(args.query, 'Technical SEO');
+  assert.equal(args.query_contains, undefined);
+  assert.equal(args.page_contains, '/de/');
+  assert.deepEqual(args.countries, ['DEU', 'AUT']);
+  assert.deepEqual(args.devices, ['mobile', 'desktop']);
+  assert.equal(args.data_state, 'final');
+  assert.equal(args.search_type, 'web');
+  assert.match(source, /withhold candidate prioritization and action recommendations, and stop before optional follow-up reads/);
+  assert.match(source, /omit the tool-only `data_state` and `limit`; MCP prompt list arguments are strings/);
+  assert.match(source, /same exact query, section, dates, search surface and lists/);
+  assert.match(source, /Do not call Search Console write tools/);
+  for (const prompt of ['gsc-quick-win-review', 'gsc-query-overlap-review']) {
+    assert.ok(indexSource.includes(`'${prompt}'`), `Missing prompt: ${prompt}`);
+    assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
+  }
 });
 test('visibility incident playbook links supported prompts and preserves read-only evidence boundaries', () => {
   assert.match(readmeSource, /\[read-only visibility incident playbook\]\(docs\/visibility-incident-investigation\.md\)/);
