@@ -138,6 +138,11 @@ export const QUERY_PAGE_SHIFT_OUTPUT_SCHEMA = {
       impressions: z.array(MATCHED_SCHEMA),
       average_position: z.array(MATCHED_SCHEMA),
     }),
+    ranked_gains: z.object({
+      clicks: z.array(MATCHED_SCHEMA),
+      impressions: z.array(MATCHED_SCHEMA),
+      average_position: z.array(MATCHED_SCHEMA),
+    }).optional().describe('Matched-key gains, returned only when include_gains is enabled; click and impression rankings use daily rates.'),
     rankings_truncated: z.boolean(),
   })),
   output_byte_limit_reached: z.boolean(),
@@ -297,7 +302,7 @@ function comparableSource(source: ShiftSource) {
     ...(source.rows.length && modes.length === 1 ? { responseAggregationType: modes[0] } : {}),
   };
 }
-function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays: number, rankLimit: number, minImpressions: number) {
+function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays: number, rankLimit: number, minImpressions: number, includeGains: boolean) {
   assertComparableSearchAnalyticsAggregation(comparableSource(input.earlier), comparableSource(input.later));
   const before = observedMap(input.earlier.rows, input.dimension);
   const after = observedMap(input.later.rows, input.dimension);
@@ -349,6 +354,17 @@ function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays:
       .sort((a, b) => b.change.position! - a.change.position! ||
         a.change.daily_impressions - b.change.daily_impressions || keyOrder(a, b)),
   };
+  const gains = includeGains ? {
+    clicks: sameScope.filter((entry) => entry.change.daily_clicks > 0)
+      .sort((a, b) => b.change.daily_clicks - a.change.daily_clicks ||
+        b.change.daily_impressions - a.change.daily_impressions || keyOrder(a, b)),
+    impressions: sameScope.filter((entry) => entry.change.daily_impressions > 0)
+      .sort((a, b) => b.change.daily_impressions - a.change.daily_impressions ||
+        b.change.daily_clicks - a.change.daily_clicks || keyOrder(a, b)),
+    average_position: sameScope.filter((entry) => entry.change.position !== null && entry.change.position < 0)
+      .sort((a, b) => a.change.position! - b.change.position! ||
+        b.change.daily_impressions - a.change.daily_impressions || keyOrder(a, b)),
+  } : undefined;
   const matchedTotals = common.reduce((acc, item) => {
     acc.earlier_clicks += item.earlier.clicks;
     acc.later_clicks += item.later.clicks;
@@ -392,7 +408,15 @@ function summarizeOne(input: ShiftAnalysisInput, earlierDays: number, laterDays:
       impressions: rankings.impressions.slice(0, rankLimit),
       average_position: rankings.average_position.slice(0, rankLimit),
     },
-    rankings_truncated: Object.values(rankings).some((items) => items.length > rankLimit),
+    ...(gains ? {
+      ranked_gains: {
+        clicks: gains.clicks.slice(0, rankLimit),
+        impressions: gains.impressions.slice(0, rankLimit),
+        average_position: gains.average_position.slice(0, rankLimit),
+      },
+    } : {}),
+    rankings_truncated: [...Object.values(rankings), ...Object.values(gains ?? {})]
+      .some((items) => items.length > rankLimit),
   };
 }
 function stripRows(source: ShiftSource): Omit<ShiftSource, 'rows'> {
@@ -413,6 +437,7 @@ export function buildShiftReport(input: {
   rowsPerPage: number;
   sourcePages: number;
   includeQueryPage: boolean;
+  includeGains?: boolean;
   resultLimit: number;
   minImpressionsPerPeriod: number;
 }) {
@@ -430,7 +455,7 @@ export function buildShiftReport(input: {
     source.first_incomplete_date !== null && source.first_incomplete_date <= end;
   const analyses = input.sources.map((source) => ({
     ...summarizeOne(source, periods.earlierDays, periods.laterDays,
-      input.resultLimit, input.minImpressionsPerPeriod),
+      input.resultLimit, input.minImpressionsPerPeriod, input.includeGains ?? false),
     preliminary_data_possible: input.dataState === 'all' ||
       intersectsIncomplete(source.earlier, input.windows.earlier.end) ||
       intersectsIncomplete(source.later, input.windows.later.end),
@@ -481,6 +506,11 @@ export function buildShiftReport(input: {
     { items: analysis.ranked_declines.average_position, ranked: true, analysis },
     { items: analysis.ranked_declines.impressions, ranked: true, analysis },
     { items: analysis.ranked_declines.clicks, ranked: true, analysis },
+    ...(analysis.ranked_gains ? [
+      { items: analysis.ranked_gains.average_position, ranked: true, analysis },
+      { items: analysis.ranked_gains.impressions, ranked: true, analysis },
+      { items: analysis.ranked_gains.clicks, ranked: true, analysis },
+    ] : []),
     { items: analysis.observed_only_samples.later, ranked: false, analysis },
     { items: analysis.observed_only_samples.earlier, ranked: false, analysis },
   ]);

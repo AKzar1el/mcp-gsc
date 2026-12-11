@@ -5655,8 +5655,13 @@ describe('Worker orchestration', () => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         requests.push(body);
         const keys = (body.dimensions as string[]).map((dimension) => dimension === 'query' ? query : page);
-        const clicks = body.startDate === base.earlier_start ? 12 : 5;
-        return response({ rows: [{ keys, clicks, impressions: 100, ctr: clicks / 100, position: 7 }] });
+        const earlier = body.startDate === base.earlier_start;
+        const clicks = earlier ? 12 : 5;
+        const combinedOnly = (body.dimensionFilterGroups as Array<{ filters: unknown[] }>)[0].filters.length === 0;
+        const observedClicks = combinedOnly ? (earlier ? 5 : 12) : clicks;
+        const impressions = combinedOnly && !earlier ? 200 : 100;
+        const position = combinedOnly ? (earlier ? 9 : 5) : 7;
+        return response({ rows: [{ keys, clicks: observedClicks, impressions, ctr: observedClicks / impressions, position }] });
       };
       for (const invalid of [
         { query, query_contains: 'seo' },
@@ -5685,6 +5690,9 @@ describe('Worker orchestration', () => {
         request_budget: { reserved_search_analytics_calls: 6, actual_initial_calls: 6 },
       });
       expect(requests).toHaveLength(6);
+      const defaultAnalyses = exact.result?.structuredContent?.analyses as Array<Record<string, unknown>>;
+      expect(defaultAnalyses).toHaveLength(3);
+      for (const analysis of defaultAnalyses) expect(analysis).not.toHaveProperty('ranked_gains');
       const lists = [
         { dimension: 'country', expressions: ['DEU', 'AUT'] },
         { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
@@ -5707,12 +5715,24 @@ describe('Worker orchestration', () => {
         }]);
       }
 
-      const combinedOnly = await call({ ...base, include_query_page: false });
+      const combinedOnly = await call({ ...base, include_query_page: false, include_gains: true });
       expect(combinedOnly.error).toBeUndefined();
       expect(combinedOnly.result?.isError).not.toBe(true);
       expect(combinedOnly.result?.structuredContent).toMatchObject({
         filters: { query: null, page_url: null, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] },
         request_budget: { reserved_search_analytics_calls: 4, actual_initial_calls: 4 },
+        analyses: [
+          { dimension: 'query', ranked_gains: {
+            clicks: [{ keys: [query], change: { clicks: 7 } }],
+            impressions: [{ keys: [query], change: { impressions: 100 } }],
+            average_position: [{ keys: [query], change: { position: -4 } }],
+          } },
+          { dimension: 'page', ranked_gains: {
+            clicks: [{ keys: [page], change: { clicks: 7 } }],
+            impressions: [{ keys: [page], change: { impressions: 100 } }],
+            average_position: [{ keys: [page], change: { position: -4 } }],
+          } },
+        ],
       });
       expect(requests).toHaveLength(10);
       for (const body of requests.slice(6)) {
