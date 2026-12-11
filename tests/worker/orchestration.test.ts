@@ -5360,6 +5360,121 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('preserves exact and combined searcher scope through every query/page-shift RPC read', async () => {
+    const user = 'exact-shift-user';
+    await saveUser(workerEnv, user, 'shift@example.test', 'shift-refresh');
+    const query = 'SEO Audit';
+    const page = 'https://example.com/Guide/?ref=one';
+    const base = {
+      site_url: 'sc-domain:example.com',
+      earlier_start: '2026-08-01', earlier_end: '2026-08-07',
+      later_start: '2026-08-08', later_end: '2026-08-14',
+      countries: ['deu', 'AUT'], devices: ['mobile', 'desktop'],
+      search_type: 'image', data_state: 'final',
+    };
+    const requests: Array<Record<string, unknown>> = [];
+    const originalFetch = globalThis.fetch;
+    let tokenRequests = 0;
+    const call = async (args: Record<string, unknown>) => {
+      const reply = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2025-06-18',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'diagnostics.query_page_shift', arguments: args },
+        }),
+      }), workerEnv, {
+        props: { google_id: user, email: 'shift@example.test' },
+      } as unknown as ExecutionContext);
+      expect(reply.status).toBe(200);
+      return await readMcpJsonRpc(reply) as {
+        error?: unknown;
+        result?: { isError?: boolean; structuredContent?: Record<string, unknown> };
+      };
+    };
+    try {
+      globalThis.fetch = async (request: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(request);
+        if (url === GOOGLE_TOKEN_URL) {
+          tokenRequests++;
+          return response({ access_token: 'shift-token', expires_in: 3600 });
+        }
+        expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(body);
+        const keys = (body.dimensions as string[]).map((dimension) => dimension === 'query' ? query : page);
+        const clicks = body.startDate === base.earlier_start ? 12 : 5;
+        return response({ rows: [{ keys, clicks, impressions: 100, ctr: clicks / 100, position: 7 }] });
+      };
+      for (const invalid of [
+        { query, query_contains: 'seo' },
+        { page_url: page, page_contains: '/Guide/' },
+        { page_url: 'https://unrelated.test/Guide/' },
+        { country: 'DEU' },
+        { device: 'mobile' },
+        { countries: ['deu', 'DEU'] },
+        { devices: ['mobile', 'mobile'] },
+        { query: '   ' },
+      ]) {
+        const envelope = await call({ ...base, ...invalid });
+        expect(Boolean(envelope.error) || envelope.result?.isError === true).toBe(true);
+      }
+      expect(tokenRequests).toBe(0);
+      expect(requests).toHaveLength(0);
+
+      const exact = await call({ ...base, query, page_url: page });
+      expect(exact.error).toBeUndefined();
+      expect(exact.result?.isError).not.toBe(true);
+      expect(exact.result?.structuredContent).toMatchObject({
+        filters: {
+          query, page_url: page, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+          country: null, device: null, query_contains: null, page_contains: null,
+        },
+        request_budget: { reserved_search_analytics_calls: 6, actual_initial_calls: 6 },
+      });
+      expect(requests).toHaveLength(6);
+      const lists = [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ];
+      const dimensions = [['query'], ['page'], ['query', 'page']];
+      for (const [index, body] of requests.entries()) {
+        expect(body).toMatchObject({
+          dimensions: dimensions[Math.floor(index / 2)],
+          startDate: index % 2 === 0 ? base.earlier_start : base.later_start,
+          endDate: index % 2 === 0 ? base.earlier_end : base.later_end,
+          type: 'image', dataState: 'final',
+        });
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and',
+          filters: [
+            { dimension: 'query', operator: 'equals', expression: query },
+            { dimension: 'page', operator: 'equals', expression: page },
+          ],
+          filterLists: lists,
+        }]);
+      }
+
+      const combinedOnly = await call({ ...base, include_query_page: false });
+      expect(combinedOnly.error).toBeUndefined();
+      expect(combinedOnly.result?.isError).not.toBe(true);
+      expect(combinedOnly.result?.structuredContent).toMatchObject({
+        filters: { query: null, page_url: null, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] },
+        request_budget: { reserved_search_analytics_calls: 4, actual_initial_calls: 4 },
+      });
+      expect(requests).toHaveLength(10);
+      for (const body of requests.slice(6)) {
+        expect(body.dimensionFilterGroups).toEqual([{ groupType: 'and', filters: [], filterLists: lists }]);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('exposes observed concrete aggregation in paginated drilldown RPC results', async () => {
     const scenarios = [
       { mode: 'byPage', empty: false, expected: 'byPage' },
