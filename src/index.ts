@@ -1360,7 +1360,7 @@ const TOOL_CATALOG = [
   {
     name: 'diagnostics.query_page_shift',
     description:
-      'Diagnose bounded observed query, page, and optional exact query-page key shifts between two explicit periods. Supports exact query or page_url instead of substrings and combined countries/devices in the same scope on every read. Separates matched-key average-position deterioration from changed returned-key mix, without imputing absent keys as zero or claiming property-wide totals. Uses up to 12 shared-rate-limited Search Analytics requests and no new OAuth scopes.',
+      'Diagnose bounded observed query, page, and optional exact query-page key shifts between two explicit periods. Supports exact query or page_url instead of substrings and combined countries/devices in the same scope on every read. Separates matched-key deterioration from changed returned-key mix; include_gains also ranks observed improvements without extra reads. Never imputes absent keys as zero or claims property-wide totals. Uses up to 12 shared-rate-limited Search Analytics requests and no new OAuth scopes.',
   },
   {
     name: 'reports.weekly_digest',
@@ -5036,7 +5036,7 @@ class GscMcpRuntime {
       {
         title: 'Diagnose Query/Page Visibility Shift',
         description:
-          'Compare exact returned query, page and (optionally) query-page keys in nonoverlapping earlier/later Search Console windows. Preserve exact query/page or substring scope and single or combined searcher countries/devices across all reads. Returns measured within-key click, impression and average-position changes separately from observed one-period-only key samples. Missing Google rows are not zero traffic, lost rankings, or deindexing. Only Web/Image/Video/Search News tab have compatible query grouping. Default finalized rows; all may be preliminary. Each API call is row-bounded; requests are charged to the shared Search Analytics quota.',
+          'Compare exact returned query, page and (optionally) query-page keys in nonoverlapping earlier/later Search Console windows. Preserve exact query/page or substring scope and single or combined searcher countries/devices across all reads. Returns measured within-key declines and optional gains separately from observed one-period-only key samples. Missing Google rows are not zero traffic, lost rankings, or deindexing. Only Web/Image/Video/Search News tab have compatible query grouping. Default finalized rows; all may be preliminary. Each API call is row-bounded; requests are charged to the shared Search Analytics quota.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           earlier_start: SEARCH_CONSOLE_DATE_SCHEMA.describe(searchConsoleDateDescription('Inclusive start of earlier baseline, Pacific Search Console date.')),
@@ -5059,9 +5059,10 @@ class GscMcpRuntime {
           page_contains: z.string().min(1).max(2048).optional().describe('Optional Google-side substring filter on page URL; applied to both periods.'),
           page_url: EXACT_PAGE_URL_SCHEMA.optional().describe('Optional case-sensitive exact page URL belonging to site_url, preserved across all reads. Use instead of page_contains.'),
           include_query_page: z.boolean().default(true).describe('Include costly query-page tuple observations (default true); false limits to separate query and page views.'),
+          include_gains: z.boolean().default(false).describe('Also rank matched-key improvements in daily clicks, daily impressions and average position, with the same evidence and output limits and no extra Google reads.'),
           source_rows_per_page: z.number().int().min(10).max(SHIFT_MAX_SOURCE_ROWS_PER_PAGE).default(100),
           source_pages: z.number().int().min(1).max(SHIFT_MAX_SOURCE_PAGES).default(1).describe('Maximum provider pages per dimension and period; 2 incurs the higher shared request budget.'),
-          min_impressions_per_period: z.number().int().min(0).max(1_000_000).default(10).describe('Minimum impressions in each observed period to enter ranked decline examples.'),
+          min_impressions_per_period: z.number().int().min(0).max(1_000_000).default(10).describe('Minimum impressions in each observed period to enter ranked movement examples.'),
           result_limit: z.number().int().min(1).max(10).default(5).describe('Maximum examples per ranking per dimension, also bounded by total response bytes.'),
         },
         outputSchema: QUERY_PAGE_SHIFT_OUTPUT_SCHEMA,
@@ -5071,7 +5072,7 @@ class GscMcpRuntime {
         site_url,
         earlier_start, earlier_end, later_start, later_end,
         search_type, data_state, country, countries, device, devices,
-        query_contains, query, page_contains, page_url, include_query_page,
+        query_contains, query, page_contains, page_url, include_query_page, include_gains,
         source_rows_per_page, source_pages, min_impressions_per_period, result_limit,
       }) => {
         if (country && countries) return toolError('Use country or countries, not both.');
@@ -5165,6 +5166,7 @@ class GscMcpRuntime {
           },
           windows, sources, rowsPerPage: source_rows_per_page,
           sourcePages: source_pages, includeQueryPage: include_query_page,
+          includeGains: include_gains,
           resultLimit: result_limit, minImpressionsPerPeriod: min_impressions_per_period,
         });
         return toolResponse(JSON.stringify(result), result);
