@@ -2171,10 +2171,11 @@ class GscMcpRuntime {
           countries: promptCountries.describe('Up to ten searcher countries, comma/newline-separated or JSON-array text.'),
           device: z.enum(['desktop', 'mobile', 'tablet']).optional(),
           devices: promptDevices.describe('Up to three devices, comma/newline-separated or JSON-array text.'),
+          shift_detail: z.enum(['separate', 'query_page']).default('separate').describe('Opt into query-page pairs and matched gains when both query and page dimensions are unpinned; six rather than four initial Analytics reads for the conditional follow-up.'),
         }),
       },
       ({ site_url, baseline_start_date, baseline_end_date, incident_start_date, incident_end_date,
-        search_type = 'web', page_contains, page_url, query_contains, query, country, countries, device, devices }) => {
+        search_type = 'web', page_contains, page_url, query_contains, query, country, countries, device, devices, shift_detail = 'separate' }) => {
         if (page_contains && page_url) throw new Error('Supply either page_contains or page_url, not both.');
         if (query !== undefined && query_contains !== undefined) throw new Error('Supply either query or query_contains, not both.');
         if (country && countries) throw new Error('Supply either country or countries, not both.');
@@ -2213,6 +2214,9 @@ class GscMcpRuntime {
         const queryCapable = search_type === 'web' || search_type === 'image' || search_type === 'video' || search_type === 'news';
         const canCompareQuery = queryCapable && query === undefined;
         const canComparePage = !page_url;
+        const paired = shift_detail === 'query_page';
+        if (paired && !queryCapable) throw new Error('Query-page shift detail requires a query-capable Search surface.');
+        if (paired && (!canCompareQuery || !canComparePage)) throw new Error('Query-page shift detail requires both query and page dimensions to be unpinned.');
         let followUp: string[];
         if (canCompareQuery && canComparePage) {
           const shift = {
@@ -2220,10 +2224,13 @@ class GscMcpRuntime {
             later_start: incident_start_date, later_end: incident_end_date, search_type, data_state: 'final',
             page_contains, query_contains, country: country?.toUpperCase(),
             countries: countries?.map((value) => value.toUpperCase()), device, devices,
-            include_query_page: false, source_pages: 1, source_rows_per_page: 100, result_limit: 5,
+            include_query_page: paired, ...(paired ? { include_gains: true } : {}),
+            source_pages: 1, source_rows_per_page: 100, result_limit: 5,
           };
           followUp = [
-            'Only when both query and page evidence would change a decision and quota permits, call diagnostics.query_page_shift once with these arguments (four initial Analytics reads, plus charged retries). Do not increase the page budget or enable query-page tuples automatically. If only one dimension is useful, stop and recommend a separate same-scope comparison instead.',
+            paired
+              ? `Only when the explicitly requested query-page pairs would change a decision and quota permits, call diagnostics.query_page_shift once with these arguments (${shiftRequestBudget(true, 1)} initial Analytics reads, plus charged retries). Include matched gains and declines; opposite movements are not proof of a landing-page replacement. Do not increase the page budget. If pair evidence is not useful, stop and recommend a cheaper same-scope comparison instead.`
+              : 'Only when both query and page evidence would change a decision and quota permits, call diagnostics.query_page_shift once with these arguments (four initial Analytics reads, plus charged retries). Do not increase the page budget or enable query-page tuples automatically. If only one dimension is useful, stop and recommend a separate same-scope comparison instead.',
             JSON.stringify(shift),
           ];
         } else if (canCompareQuery || canComparePage) {
