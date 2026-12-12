@@ -1276,7 +1276,7 @@ const TOOL_CATALOG = [
   {
     name: 'diagnostics.incident_timeline',
     description:
-      'Build a verified property-scoped daily Search Analytics incident chronology (4-90 days), bounded baseline/incident comparisons, completeness and heuristic change-point evidence. Missing days are not zero. Optional unfiltered control dates and keyless aggregate are quota-accounted; no algorithm-cause attribution.',
+      'Build a verified property-scoped daily Search Analytics incident chronology (4-90 days), bounded baseline/incident comparisons, completeness and heuristic change-point evidence. Missing days are not zero. Filtered timelines include a separate unfiltered property comparison; control and optional keyless aggregate reads are quota-accounted. No algorithm-cause attribution.',
   },
   {
     name: 'insights.page_queries',
@@ -2172,7 +2172,7 @@ class GscMcpRuntime {
           '1. Check server.capabilities for access mode. The timeline verifies the exact property itself; do not request another property or duplicate that verification.',
           `2. Call diagnostics.incident_timeline exactly once with the following arguments. It reserves one property verification and ${plan.search_analytics_request_budget} initial Analytics read(s), plus charged retries. The unfiltered daily control, if present, is not segment traffic.`,
           JSON.stringify(timeline),
-          '3. Inspect observation.all_days_reported_and_final, daily[].state, daily[].preliminary and comparison.status. Unless all days are reported and finalized and status is complete_observed, report only observed evidence, treat missing dates as unknown, not zero, withhold settled comparisons and causal claims, and stop before any follow-up. A finalized request is not proof of provider finality.',
+          '3. Inspect observation.all_days_reported_and_final, daily[].state, daily[].preliminary and comparison.status. Unless all days are reported and finalized and status is complete_observed, report only observed evidence, treat missing dates as unknown, not zero, withhold settled comparisons and causal claims, and stop before any follow-up. A finalized request is not proof of provider finality. If property_control is present, check its independent comparison.status before describing property-wide movement; do not infer segment shares or subtract totals.',
           '4. Only after a complete finalized timeline identifies a measured change, choose the following conditional follow-up or stop. A lack of change, insufficient quota, or unsupported scope is a stop.',
           ...followUp,
           '5. For any follow-up, check preliminary_data_possible, aggregation compatibility and source coverage before ranking movement. If preliminary or incompatible, report only the observed evidence separately and stop. Missing keys are not zero traffic or confirmed deindexing; do not add overlapping query and page samples together.',
@@ -3496,7 +3496,7 @@ class GscMcpRuntime {
       'diagnostics.incident_timeline',
       {
         title: 'Investigate a Search Visibility Incident Timeline',
-        description: 'Read-only property-verified chronology of observed Search Console daily metrics over 4-90 inclusive Pacific calendar days. Defaults to the first/second halves as baseline/incident; optional explicit nonoverlapping windows override these. Includes pooled CTR, impression-weighted position when supported, missing-versus-real-zero days, incomplete-date metadata and conservative heuristic change-point candidates. If segment filters are set, performs an unfiltered daily control read. An optional property-wide keyless aggregate adds context, not a replacement for segment totals. No causal attribution to Google updates, indexing or penalties.',
+        description: 'Read-only property-verified chronology of observed Search Console daily metrics over 4-90 inclusive Pacific calendar days. Defaults to the first/second halves as baseline/incident; optional explicit nonoverlapping windows override these. Includes pooled CTR, impression-weighted position when supported, missing-versus-real-zero days, incomplete-date metadata and conservative heuristic change-point candidates. If segment filters are set, the unfiltered daily control read also supplies a separate property_control period comparison with independent coverage and finality. An optional property-wide keyless aggregate adds context, not a replacement for segment totals. No causal attribution to Google updates, indexing or penalties.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA.describe('The exact authorized and verified Google Search Console URL-prefix or sc-domain property, not an arbitrary page URL.'),
           start_date: SEARCH_CONSOLE_DATE_SCHEMA.describe(searchConsoleDateDescription('Inclusive first date; at least 4 and at most 90 days through end_date.')),
