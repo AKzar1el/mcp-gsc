@@ -162,7 +162,7 @@ test('search opportunity skill provides a schema-valid exact-query multi-segment
   assert.match(source, /omit the tool-only `data_state` and `limit`; MCP prompt list arguments are strings/);
   assert.match(source, /same exact query, section, dates, search surface and lists/);
   assert.match(source, /Do not call Search Console write tools/);
-  for (const prompt of ['gsc-quick-win-review', 'gsc-query-overlap-review']) {
+  for (const prompt of ['gsc-quick-win-review', 'gsc-query-overlap-review', 'gsc-content-decay-review']) {
     assert.ok(indexSource.includes(`'${prompt}'`), `Missing prompt: ${prompt}`);
     assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
   }

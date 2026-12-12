@@ -96,6 +96,77 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares an anchored, exact-scope historical content-decay review without provider requests', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (value: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-content-decay-review'];
+    expect(prompt).toBeDefined();
+    const today = getSearchConsoleCalendarDate();
+    const daysAgo = (days: number) => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - days);
+      return date.toISOString().slice(0, 10);
+    };
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: daysAgo(10),
+      compare_days: '14',
+      page_url: 'https://blog.example.com/de/Pricing/',
+      query: 'Technical SEO',
+      countries: 'deu,AUT',
+      devices: '["mobile","desktop"]',
+      classification_filter: 'likely_decay',
+      min_click_loss: '20',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const render = async (value: Record<string, unknown>) =>
+        (await prompt.handler(await prompt.argsSchema.parseAsync(value))).messages[0].content.text;
+      const guidance = await render(args);
+      const prepared = JSON.parse(guidance.split('\n').find((line) => line.startsWith('{'))!);
+      expect(prepared).toEqual({
+        site_url: args.site_url, end_date: args.end_date, compare_days: 14, search_type: 'web',
+        classification_filter: 'likely_decay', min_click_loss: 20, page_url: args.page_url,
+        query: args.query, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'], limit: 10,
+      });
+      expect(guidance).toContain(`${daysAgo(23)} to ${daysAgo(10)}`);
+      expect(guidance).toContain(`${daysAgo(37)} to ${daysAgo(24)}`);
+      expect(guidance).toContain('insights.content_decay exactly once');
+      expect(guidance).toContain('observed_page_overlap');
+      expect(guidance).toContain('observed_click_loss');
+      expect(guidance).toContain('not property-wide');
+      expect(guidance).toContain('withhold candidate prioritization and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('3. Prioritize'));
+      expect(guidance).toContain('Never call indexing.request');
+      const defaults = JSON.parse((await render({ site_url: args.site_url })).split('\n').find((line) => line.startsWith('{'))!);
+      expect(defaults).toEqual({ site_url: args.site_url, end_date: daysAgo(3), compare_days: 30, search_type: 'web', classification_filter: 'all', limit: 10 });
+      const visual = await render({ site_url: args.site_url, search_type: 'webMultimodal', page_contains: '/de/' });
+      expect(visual).toContain('missing average position remains unknown');
+      for (const invalid of [
+        { ...args, page_contains: '/de/' },
+        { ...args, page_url: 'https://other.example.net/' },
+        { ...args, query_contains: 'seo' },
+        { ...args, search_type: 'webMultimodal' },
+        { ...args, search_type: 'discover' },
+        { ...args, country: 'SVN' },
+        { ...args, device: 'tablet' },
+        { ...args, countries: 'DEU,deu' },
+        { ...args, compare_days: '241' },
+        { ...args, compare_days: '1.5' },
+        { ...args, min_click_loss: '-1' },
+        { ...args, end_date: today },
+        { ...args, end_date: '2020-01-01' },
+      ]) await expect(render(invalid)).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides topic and market scoped Search-visible page discovery without inspecting or mutating URLs', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const prompts = (server as unknown as {
