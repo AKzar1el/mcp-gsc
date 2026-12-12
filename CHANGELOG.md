@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Include returned landing-page CTR and impression-backed average Search Console position in weekly digests, including preliminary and incomplete reports, without additional API requests or inferred missing metrics.
 - Add opt-in matched query/page visibility gain rankings to shift diagnostics, using daily-rate and reported-position improvements within the existing request and response budgets.
 - Add a bounded raw click/impression movement summary to read-only period comparisons, showing gain/loss breadth, gross changes and largest individual losses across matched returned rows before local filtering and pagination, without additional Google calls.
 - Add an exact focus-page selector to read-only query/page overlap analysis and its guided review, retaining other observed competing pages and impression-share denominators before result pagination without extra Google requests.
