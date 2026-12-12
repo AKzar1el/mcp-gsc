@@ -7,7 +7,7 @@ This is a repeatable, zero-additional-cost reporting workflow for a consultant o
 1. Obtain the client's explicit authorization to view its Search Console data and use it in your chosen MCP client. The Google account signing in must already have permission for the client's property. Never request or copy a client's Google password, OAuth token, or API secret.
 2. Follow [SETUP.md](../SETUP.md) for your own Google OAuth configuration. For a new local launcher session, explicitly select `GSC_ACCESS_MODE=readonly` before starting `npx -y @digestseo/mcp-gsc`. On Windows PowerShell, use `$env:GSC_ACCESS_MODE = 'readonly'`, then start the launcher. New self-hosting templates also choose read-only access; an existing deployment without this setting retains its backward-compatible read-write mode.
 3. Connect to your own `/mcp` endpoint, complete the normal Google OAuth consent, and review the tool catalog. The read-only mode omits property, sitemap, and Indexing API mutation tools. Do not change the access mode of an existing deployment or reconnect another client's account without its approval.
-4. Use `sites.list` to discover Google's exact property identifiers, then `sites.get` to confirm the one property the client authorized. Preserve the returned `siteUrl` exactly (e.g. `sc-domain:example.com`); do not substitute a different host, protocol, or client's property. Separate each client's reporting session and output.
+4. If the client already supplied an exact authorized property identifier, confirm it directly with `sites.get`. Otherwise use `sites.list` for bounded discovery, ask the client to select the authorized identifier, then confirm it with `sites.get`. Preserve the returned `siteUrl` exactly (e.g. `sc-domain:example.com`); do not substitute a different host, protocol, or client's property. Separate each client's reporting session and output.
 
 The procedure below calls read-only MCP tools and contains no outbound email, posting, export, or upload step: **no client data is transmitted outside the selected MCP connection by this workflow**. The selected MCP host, model provider, and Google still process data according to their respective policies; inspect those policies and your client agreement before using real client data or sharing a finished report.
 
@@ -17,7 +17,7 @@ Replace the placeholders with values from Google's actual tool responses. The ex
 
 ### 1. Confirm the property
 
-> Use `sites.list` and then `sites.get` for the exact property `sc-domain:example.com`. If this Google account lacks access, stop. Do not search or report on another property as a substitute. Do not invoke write tools.
+> Check `server.capabilities`, then use `sites.get` directly for the exact authorized property `sc-domain:example.com`. Confirm the returned identifier and verified read permission. If access is unverified, unknown or the request fails, stop. Do not list or report on another property as a substitute. Do not invoke write tools.
 
 ### 2. Generate the weekly first draft
 
@@ -104,7 +104,7 @@ Review the property, dates, metric definitions, privacy requirements, and factua
 
 ## Acceptance checklist
 
-- A permitted client account returns the exact property through `sites.list` and `sites.get`; the server exposes only read-capable tools under `readonly`.
+- A permitted client account returns the exact property with verified read permission through `sites.get`; use `sites.list` for discovery only when the authorized identifier is not yet known. The server exposes only read-capable tools under `readonly`.
 - One `reports.weekly_digest` call produces a dated draft; `analytics.query` with empty dimensions is used for totals and `analytics.compare` uses matching periods/data state. When `page_url`, `page_contains`, `device`, `devices`, `query`, `query_contains`, `country` or `countries` is selected, both follow-ups preserve equivalent filters, including case-sensitive query equality and combined searcher segments where selected. All figures are labeled with their actual scope rather than property-wide or all-device.
 - Important movers are supported by actual same-scope evidence from `insights.page_queries` or, for an exact-query report, `analytics.query` with the original equality and other filters; absent rows, unsupported causal claims, unmeasured conversions, and unverified business value are excluded.
 - The final client report has a truthful methodology note, no invented customer outcomes, and requires human approval before any external delivery.

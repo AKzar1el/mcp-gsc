@@ -2101,20 +2101,32 @@ describe('Worker orchestration', () => {
       expect((await prompt.argsSchema.safeParseAsync({})).success).toBe(true);
       expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com' })).success).toBe(true);
       expect((await prompt.argsSchema.safeParseAsync({ site_url: 'javascript:alert(1)' })).success).toBe(false);
-      for (const args of [{}, { site_url: 'sc-domain:example.com' }]) {
+      for (const args of [{}, { site_url: 'sc-domain:example.com' }, { site_url: 'https://example.com/Guide/' }]) {
         const guidance = (await prompt.handler(args)).messages[0].content.text;
         expect(guidance).toContain('server.capabilities');
         expect(guidance).toContain('provider_auth_live_verified');
-        expect(guidance).toContain('sites.list');
-        expect(guidance).toContain('sites.get');
-        expect(guidance).toContain('result_page.has_more');
-        expect(guidance).toContain('result_page.next_start_row');
-        expect(guidance).toContain('at most three pages');
-        expect(guidance).toContain('not verified by this bounded scan');
         expect(guidance).toContain('permissionLevel');
-        expect(guidance).toContain('Do not silently select');
         expect(guidance).toContain('Never call sites.add');
         expect(guidance).toContain(JSON.stringify({ site_url: args.site_url ?? null }));
+        if (args.site_url) {
+          expect(guidance).toContain('call sites.get exactly once');
+          expect(guidance).toContain('Do not call sites.list');
+          expect(guidance).toContain('verification_state');
+          expect(guidance).toContain('siteOwner');
+          expect(guidance).toContain('siteFullUser');
+          expect(guidance).toContain('siteRestrictedUser');
+          expect(guidance).toContain('siteUnverifiedUser');
+          expect(guidance).toContain('do not fall back');
+          expect(guidance).not.toContain('result_page.next_start_row');
+        } else {
+          expect(guidance).toContain('sites.list');
+          expect(guidance).toContain('result_page.has_more');
+          expect(guidance).toContain('result_page.next_start_row');
+          expect(guidance).toContain('at most three pages');
+          expect(guidance).toContain('Do not silently select');
+          expect(guidance).toContain('Do not call sites.get');
+          expect(guidance).toContain('partial list is not a complete property count');
+        }
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
