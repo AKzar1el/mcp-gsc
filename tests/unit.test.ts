@@ -70,6 +70,7 @@ import {
   deleteSitemap,
   getSitemap,
   processQuickWins,
+  summarizeQuickWinPages,
   processCannibalization,
   processContentDecay,
   requestIndexing,
@@ -3377,6 +3378,23 @@ test('processQuickWins: requires identified query and page keys without rewritin
   ];
   assert.deepEqual(processQuickWins(rows, 100, 8, 20).map(row => [row.query, row.page]),
     [[' Query ', 'https://example.com/C']]);
+});
+
+test('summarizeQuickWinPages groups only qualifying rows by exact URL and ranks deterministically', () => {
+  const rows = [
+    { keys: ['a', 'https://example.com/Guide'], clicks: 4, impressions: 120, ctr: 0.03, position: 10 },
+    { keys: ['b', 'https://example.com/Guide'], clicks: 3, impressions: 130, ctr: 0.02, position: 12 },
+    { keys: ['c', 'https://example.com/guide'], clicks: 1, impressions: 250, ctr: 0.004, position: 11 },
+    { keys: ['d', 'https://example.com/Z'], clicks: 2, impressions: 250, ctr: 0.008, position: 11 },
+    { keys: ['excluded', 'https://example.com/Guide'], clicks: 60, impressions: 1000, ctr: 0.06, position: 3 },
+    { keys: ['too small', 'https://example.com/Guide'], clicks: 0, impressions: 50, ctr: 0, position: 12 },
+  ];
+  assert.deepEqual(summarizeQuickWinPages(processQuickWins(rows, 100, 8, 20)), [
+    { page: 'https://example.com/Guide', qualifying_query_page_rows: 2, observed_clicks: 7, observed_impressions: 250 },
+    { page: 'https://example.com/Z', qualifying_query_page_rows: 1, observed_clicks: 2, observed_impressions: 250 },
+    { page: 'https://example.com/guide', qualifying_query_page_rows: 1, observed_clicks: 1, observed_impressions: 250 },
+  ]);
+  assert.deepEqual(summarizeQuickWinPages([]), []);
 });
 
 test('processCannibalization: never treats unidentified keys as competing pages or queries', () => {
