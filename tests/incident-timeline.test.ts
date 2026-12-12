@@ -9,6 +9,7 @@ import {
   type IncidentTimelineInput,
 } from '../src/incident-timeline';
 import type { SearchAnalyticsResponse, SearchAnalyticsRow } from '../src/google';
+import { STRUCTURED_RESULT_BYTE_BUDGET } from '../src/result-bounds';
 
 function input(overrides: Partial<IncidentTimelineInput> = {}): IncidentTimelineInput {
   return {
@@ -103,6 +104,7 @@ test('synthetic abrupt search collapse produces correct daily and window deltas 
   assert.equal(result.comparison.daily_impressions_change_pct, -97);
   assert.equal(result.comparison.daily_clicks_change_pct, -98);
   assert.equal(result.comparison.status, 'complete_observed');
+  assert.equal(result.property_control, null);
   assert.equal(result.baseline.pooled_ctr, 0.1);
   assert.equal(result.incident.pooled_ctr, 2 / 30);
   assert.equal(result.comparison.pooled_ctr_change_percentage_points, ((2 / 30) - 0.1) * 100);
@@ -147,6 +149,81 @@ test('reported zero, omitted dates and unfiltered property control are separate 
   assert.equal(result.property_aggregate?.daily_alignment, 'different_scope');
   assert.equal(result.property_aggregate?.impressions, 400);
   assert.equal(result.source.analytics_initial_requests_reserved, 3);
+});
+
+test('filtered incident exposes independently observed property movement without another request', () => {
+  const args = input({
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+    }],
+  });
+  const dates = planIncidentTimeline(args).dates;
+  const result = analyze(args, dates.map((day, i) =>
+    i < 5 ? row(day, 10, 100, 4) : row(day, 1, 10, 9)), {
+    control: { rows: dates.map((day, i) =>
+      i < 5 ? row(day, 50, 500, 5) : row(day, 45, 450, 6)) },
+  });
+  assert.equal(result.comparison.daily_impressions_change_pct, -90);
+  assert.equal(result.property_control?.comparison.status, 'complete_observed');
+  assert.equal(result.property_control?.baseline.impressions, 2500);
+  assert.equal(result.property_control?.incident.impressions, 2250);
+  assert.equal(result.property_control?.comparison.daily_impressions_change_pct, -10);
+  assert.equal(result.property_control?.comparison.daily_clicks_change_pct, -10);
+  assert.equal(result.property_control?.comparison.impression_weighted_position_change, 1);
+  assert.match(result.property_control?.scope_note ?? '', /unfiltered.*not.*segment/i);
+  assert.equal(result.source.analytics_initial_requests_reserved, 2);
+});
+
+test('property control uses its own omitted dates and preliminary boundary, never segment finality', () => {
+  const args = input({
+    dimension_filter_groups: [{
+      groupType: 'and', filters: [{ dimension: 'device', operator: 'equals', expression: 'MOBILE' }],
+    }],
+  });
+  const dates = planIncidentTimeline(args).dates;
+  const rows = dates.map((day) => row(day, 10, 100, 5));
+  const control = {
+    rows: rows.filter((entry) => entry.keys?.[0] !== '2026-09-07'),
+    metadata: { first_incomplete_date: '2026-09-09' },
+  };
+  const result = analyze(args, rows, { control });
+  assert.equal(result.comparison.status, 'complete_observed');
+  assert.equal(result.property_control?.comparison.status, 'partial_observed');
+  assert.equal(result.property_control?.incident.omitted_days, 1);
+  assert.equal(result.property_control?.incident.preliminary_days, 2);
+  assert.equal(result.property_control?.incident.impressions_per_observed_day, 100);
+  assert.equal(result.daily[6].property_control_has_reported_date, false);
+
+  const allArgs = { ...args, data_state: 'all' as const };
+  const noBoundary = analyze(allArgs, rows, {
+    metadata: { first_incomplete_date: '2026-09-11' }, control: { rows },
+  });
+  assert.equal(noBoundary.comparison.status, 'complete_observed');
+  assert.equal(noBoundary.property_control?.comparison.status, 'partial_observed');
+  assert.equal(noBoundary.property_control?.incident.preliminary_days, 5);
+
+  const empty = analyze(args, rows, { control: { rows: [] } });
+  assert.equal(empty.property_control?.comparison.status, 'insufficient_observations');
+  assert.equal(empty.property_control?.comparison.daily_impressions_change_pct, null);
+});
+
+test('90-day filtered timeline retains a bounded control summary without inventing Discover position', () => {
+  const args = input({
+    start_date: '2026-07-01', end_date: '2026-09-28', search_type: 'discover',
+    dimension_filter_groups: [{
+      groupType: 'and', filters: [{ dimension: 'device', operator: 'equals', expression: 'MOBILE' }],
+    }],
+  });
+  const dates = planIncidentTimeline(args).dates;
+  assert.equal(dates.length, INCIDENT_TIMELINE_MAX_DAYS);
+  const rows = dates.map((day, i) => row(day, 123456 + i, 9876543 + i, 8.123456789));
+  const result = analyze(args, rows, { control: { rows } });
+  assert.equal(result.daily.length, INCIDENT_TIMELINE_MAX_DAYS);
+  assert.equal(result.property_control?.comparison.status, 'complete_observed');
+  assert.equal(result.property_control?.baseline.position_coverage, 'unsupported');
+  assert.equal(result.property_control?.comparison.impression_weighted_position_change, null);
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength < STRUCTURED_RESULT_BYTE_BUDGET);
 });
 
 test('first incomplete date/hour metadata is preserved, and incomplete days suppress change candidates', () => {
@@ -310,6 +387,13 @@ test('provider request plan calls exactly the bounded authenticated Search Analy
     assert.equal((observed[1] as { dimensionFilterGroups?: unknown[] }).dimensionFilterGroups, undefined);
     assert.deepEqual((observed[2] as { dimensions: string[] }).dimensions, []);
     assert.equal(result.aggregate?.rows[0]?.impressions, 100);
+    const report = buildIncidentTimeline(plan, result, {
+      permission_level: 'siteFullUser', analytics_retries: 0, metadata_retries: 0,
+    });
+    assert.doesNotThrow(() => INCIDENT_TIMELINE_RESULT_SCHEMA.parse(report));
+    assert.equal(report.property_control?.baseline.impressions, 100);
+    assert.equal(report.property_control?.comparison.status, 'insufficient_observations');
+    assert.equal(observed.length, 3);
   } finally {
     globalThis.fetch = savedFetch;
   }

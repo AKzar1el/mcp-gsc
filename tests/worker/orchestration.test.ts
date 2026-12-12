@@ -294,6 +294,9 @@ describe('Worker orchestration', () => {
       });
       expect(guidance.indexOf('all_days_reported_and_final')).toBeLessThan(guidance.indexOf('diagnostics.query_page_shift'));
       expect(guidance).toContain('complete_observed');
+      expect(guidance).toContain('property_control');
+      expect(guidance).toContain('independent comparison.status');
+      expect(guidance).toContain('do not infer segment shares or subtract totals');
       expect(guidance).toContain('preliminary_data_possible');
       expect(guidance).toContain('not zero');
       expect(guidance).toContain('Never call indexing.request');
