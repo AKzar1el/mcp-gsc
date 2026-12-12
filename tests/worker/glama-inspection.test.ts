@@ -244,6 +244,36 @@ describe('Glama inspection mode', () => {
     expect(incidentEnvelope).not.toHaveProperty('error');
     expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.incident_timeline');
     expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.query_page_shift');
+    const segmentIncident = await callWorker(
+      request({
+        jsonrpc: '2.0',
+        id: 33,
+        method: 'prompts/get',
+        params: { name: 'gsc-visibility-incident-review', arguments: {
+          site_url: 'sc-domain:example.com',
+          baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-03',
+          incident_start_date: '2026-10-11', incident_end_date: '2026-10-13',
+          search_type: 'webMultimodal', page_contains: '/de/', countries: 'deu,AUT', shift_detail: 'device',
+        } },
+      }),
+      inspectionEnv,
+    );
+    expect(segmentIncident.status).toBe(200);
+    const segmentEnvelope = await readJsonRpc(segmentIncident);
+    expect(segmentEnvelope).not.toHaveProperty('error');
+    const segmentGuidance = (segmentEnvelope.result as {
+      messages: Array<{ content: { text: string } }>;
+    }).messages[0].content.text;
+    const [segmentTimeline, segmentCompare] = segmentGuidance.split('\n')
+      .filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
+    expect(segmentCompare).toMatchObject({
+      dimension: 'device', search_type: 'webMultimodal', data_state: 'final',
+      start_date_a: '2026-10-11', end_date_a: '2026-10-13',
+      start_date_b: '2026-10-01', end_date_b: '2026-10-03',
+      dimension_filter_groups: segmentTimeline.dimension_filter_groups,
+    });
+    expect(segmentGuidance).toContain('two initial Analytics reads');
+    expect(segmentGuidance).not.toContain('diagnostics.query_page_shift');
     const decay = await callWorker(
       request({
         jsonrpc: '2.0',
