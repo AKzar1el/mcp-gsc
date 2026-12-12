@@ -372,6 +372,20 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('not zero');
       expect(guidance).toContain('Never call indexing.request');
 
+      const { guidance: pairedGuidance, json: [pairedTimeline, pairedShift] } = await render({
+        ...args, shift_detail: 'query_page',
+      });
+      expect(pairedTimeline).toEqual(timeline);
+      expect(pairedShift).toEqual({ ...shift, include_query_page: true, include_gains: true });
+      expect(pairedGuidance).toContain('6 initial Analytics reads');
+      expect(pairedGuidance).toContain('query-page pairs');
+      expect(pairedGuidance).toContain('not proof of a landing-page replacement');
+      expect(pairedGuidance.indexOf('all_days_reported_and_final')).toBeLessThan(pairedGuidance.indexOf('diagnostics.query_page_shift'));
+      await expect(render({ ...args, shift_detail: 'query_page', query: 'Exact Query' })).rejects.toThrow('unpinned');
+      await expect(render({ ...args, shift_detail: 'query_page', page_contains: undefined, page_url: 'https://example.com/De/Tool' })).rejects.toThrow('unpinned');
+      await expect(render({ ...args, shift_detail: 'query_page', search_type: 'discover' })).rejects.toThrow('query-capable');
+      await expect(render({ ...args, shift_detail: 'unbounded' })).rejects.toThrow();
+
       const { json: [exactTimeline, compare] } = await render({
         ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool',
       });

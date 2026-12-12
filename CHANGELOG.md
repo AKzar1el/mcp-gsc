@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Add an explicit paired query-page shift option to guided visibility incident reviews, exposing matched gains and declines only after finalized evidence and a bounded six-read follow-up decision.
 - Add opt-in exact landing-page summaries to quick-win discovery, ranking qualifying observed query/page evidence before result pagination without additional Google calls.
 - Add a discoverable read-only content-decay review prompt with anchored contiguous historical periods, exact scope and optional evidence filters, explicit finality/coverage guards, and prepared bounded tool arguments.
 - Report independently qualified unfiltered property movement alongside filtered incident timelines using the already-reserved control read, without extra Google requests or inferred missing data.
