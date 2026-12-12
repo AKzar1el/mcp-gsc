@@ -2175,7 +2175,7 @@ class GscMcpRuntime {
           countries: promptCountries.describe('Up to ten searcher countries, comma/newline-separated or JSON-array text.'),
           device: z.enum(['desktop', 'mobile', 'tablet']).optional(),
           devices: promptDevices.describe('Up to three devices, comma/newline-separated or JSON-array text.'),
-          shift_detail: z.enum(['separate', 'query_page']).default('separate').describe('Opt into query-page pairs and matched gains when both query and page dimensions are unpinned; six rather than four initial Analytics reads for the conditional follow-up.'),
+          shift_detail: z.enum(['separate', 'query_page', 'country', 'device']).default('separate').describe('Choose the conditional follow-up: separate query/page movement (default), query_page pairs and matched gains (six reads), or country/device movement (two reads) for an unfiltered chosen dimension. All options preserve the incident windows and other filters.'),
         }),
       },
       ({ site_url, baseline_start_date, baseline_end_date, incident_start_date, incident_end_date,
@@ -2221,8 +2221,25 @@ class GscMcpRuntime {
         const paired = shift_detail === 'query_page';
         if (paired && !queryCapable) throw new Error('Query-page shift detail requires a query-capable Search surface.');
         if (paired && (!canCompareQuery || !canComparePage)) throw new Error('Query-page shift detail requires both query and page dimensions to be unpinned.');
+        if (shift_detail === 'country' && (country || countries)) throw new Error('Country shift detail requires an unpinned country dimension.');
+        if (shift_detail === 'device' && (device || devices)) throw new Error('Device shift detail requires an unpinned device dimension.');
         let followUp: string[];
-        if (canCompareQuery && canComparePage) {
+        if (shift_detail === 'country' || shift_detail === 'device') {
+          const compare = {
+            site_url, start_date_a: incident_start_date, end_date_a: incident_end_date,
+            start_date_b: baseline_start_date, end_date_b: baseline_end_date,
+            dimension: shift_detail, search_type, data_state: 'final',
+            ...(groups ? { dimension_filter_groups: groups } : {}),
+            sort_by: 'absolute_impression_change', limit: shift_detail === 'country' ? 10 : 3, start_row: 0,
+          };
+          followUp = [
+            `Only when the selected ${shift_detail} breakdown would change a decision and quota permits, call analytics.compare once with these arguments (two initial Analytics reads, plus charged retries). Keep the same dates, exact scope and other filters. Rank common observed keys by absolute impression change, report gains and losses separately, and do not request additional pages or another comparison automatically.`,
+            JSON.stringify(compare),
+            shift_detail === 'country'
+              ? 'Country describes searcher geography, not page language. Do not treat the bounded country rows as a complete country census or attribute traffic to a URL locale.'
+              : 'Device describes the reported search context, not a crawler device, mobile-friendliness or evidence of a mobile indexing defect. Report only returned common device keys.',
+          ];
+        } else if (canCompareQuery && canComparePage) {
           const shift = {
             site_url, earlier_start: baseline_start_date, earlier_end: baseline_end_date,
             later_start: incident_start_date, later_end: incident_end_date, search_type, data_state: 'final',

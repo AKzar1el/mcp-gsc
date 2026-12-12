@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Add opt-in country or device movement to guided visibility incident reviews, preserving the original matched incident windows and other scope filters in a two-read conditional comparison after finalized timeline evidence.
 - Verify an explicitly selected property directly in the read-only readiness prompt using one exact `sites.get` call instead of a bounded property-list scan; retain bounded discovery when no identifier is supplied.
 - Add opt-in weekly landing-page movement, comparing exact shared page rows across matched finalized weeks using one additional bounded, identically scoped Search Analytics request. Default and preliminary request budgets are unchanged; missing or ambiguous rows are never imputed as zero.
 - Add an explicit paired query-page shift option to guided visibility incident reviews, exposing matched gains and declines only after finalized evidence and a bounded six-read follow-up decision.

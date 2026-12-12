@@ -402,6 +402,48 @@ describe('Worker orchestration', () => {
       const exactBoth = await render({ ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool', query: 'Exact Query' });
       expect(exactBoth.json).toHaveLength(1);
       expect(exactBoth.json[0].dimension_filter_groups[0].filters).toContainEqual({ dimension: 'query', operator: 'equals', expression: 'Exact Query' });
+
+      const countryReview = await render({
+        ...args, baseline_end_date: '2026-10-03', incident_start_date: '2026-10-11',
+        incident_end_date: '2026-10-13', countries: undefined,
+        page_contains: undefined, page_url: 'https://example.com/De/Tool', query: 'Exact Query',
+        shift_detail: 'country',
+      });
+      expect(countryReview.json).toHaveLength(2);
+      expect(countryReview.json[1]).toEqual({
+        site_url: args.site_url, start_date_a: '2026-10-11', end_date_a: '2026-10-13',
+        start_date_b: '2026-10-01', end_date_b: '2026-10-03', dimension: 'country',
+        search_type: 'web', data_state: 'final', sort_by: 'absolute_impression_change', limit: 10, start_row: 0,
+        dimension_filter_groups: [{
+          groupType: 'and', filters: [
+            { dimension: 'page', operator: 'equals', expression: 'https://example.com/De/Tool' },
+            { dimension: 'query', operator: 'equals', expression: 'Exact Query' },
+          ], filterLists: [{ dimension: 'device', expressions: ['MOBILE', 'TABLET'] }],
+        }],
+      });
+      expect(countryReview.json[0].dimension_filter_groups).toEqual(countryReview.json[1].dimension_filter_groups);
+      expect(countryReview.guidance).toContain('two initial Analytics reads');
+      expect(countryReview.guidance).toContain('not page language');
+      expect(countryReview.guidance.indexOf('all_days_reported_and_final')).toBeLessThan(countryReview.guidance.indexOf('call analytics.compare'));
+      expect(countryReview.guidance).not.toContain('diagnostics.query_page_shift');
+
+      for (const search_type of ['web', 'image', 'video', 'news', 'discover', 'googleNews', 'webMultimodal']) {
+        const deviceReview = await render({ ...args, devices: undefined, search_type, shift_detail: 'device' });
+        expect(deviceReview.json).toHaveLength(2);
+        expect(deviceReview.json[1]).toMatchObject({
+          dimension: 'device', search_type, data_state: 'final', sort_by: 'absolute_impression_change',
+          limit: 3, start_row: 0, dimension_filter_groups: deviceReview.json[0].dimension_filter_groups,
+        });
+        expect(deviceReview.json[1].dimension_filter_groups[0].filterLists).toEqual([{ dimension: 'country', expressions: ['DEU', 'AUT'] }]);
+        expect(deviceReview.guidance).toContain('not a crawler device');
+        expect(deviceReview.guidance).toContain('Missing keys are not zero');
+        expect(deviceReview.guidance).not.toContain('diagnostics.query_page_shift');
+      }
+      await expect(render({ ...args, shift_detail: 'country' })).rejects.toThrow('unpinned country');
+      await expect(render({ ...args, countries: undefined, country: 'DEU', shift_detail: 'country' })).rejects.toThrow('unpinned country');
+      await expect(render({ ...args, shift_detail: 'device' })).rejects.toThrow('unpinned device');
+      await expect(render({ ...args, devices: undefined, device: 'mobile', shift_detail: 'device' })).rejects.toThrow('unpinned device');
+
       const unscoped = await render({ ...args, page_contains: undefined, countries: undefined, devices: undefined });
       expect(unscoped.json[0]).not.toHaveProperty('dimension_filter_groups');
       await expect(render({ ...args, incident_end_date: '2026-10-13' })).rejects.toThrow('equal-length');
