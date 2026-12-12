@@ -1380,7 +1380,7 @@ const TOOL_CATALOG = [
   {
     name: 'reports.weekly_digest',
     description:
-      'Generate a plain-language weekly Search Console report for Web (default), Image, Video or Google Search News-tab performance using search_type, optionally scoped by page_contains URL section OR property-validated exact page_url (case-sensitive Google-side page equals), query_contains topic OR exact query (case-sensitive Google-side query equals), and either country or countries (1-10 ISO alpha-3 searcher codes), plus device or devices (1-3 desktop/mobile/tablet). Never combine page_url and page_contains or query and query_contains. Plural lists use Google-side OR within a dimension, AND across other filters; do not combine single and plural values for one dimension. Reported figures describe the selected scope, not necessarily property-wide traffic.',
+      'Generate a plain-language weekly Search Console report for Web (default), Image, Video or Google Search News-tab performance using search_type, optionally scoped by page_contains URL section OR property-validated exact page_url (case-sensitive Google-side page equals), query_contains topic OR exact query (case-sensitive Google-side query equals), and either country or countries (1-10 ISO alpha-3 searcher codes), plus device or devices (1-3 desktop/mobile/tablet). Never combine page_url and page_contains or query and query_contains. Plural lists use Google-side OR within a dimension, AND across other filters; do not combine single and plural values for one dimension. Reported figures describe the selected scope, not necessarily property-wide traffic. Opt-in include_page_movers adds one finalized read to compare exact pages observed in both bounded samples; default and preliminary budgets are unchanged.',
   },
   {
     name: 'server.capabilities',
@@ -5239,7 +5239,7 @@ class GscMcpRuntime {
       {
         title: 'Weekly GSC Performance Digest',
         description:
-          'Generate a plain-language weekly Search Console report for Web (default), Image, Video or Google Search News-tab performance; Discover and Google News app are excluded because query rows are unavailable. Optional search_type is applied to every Google request, and non-Web reports avoid Web-specific SEO advice. Optional page_contains scopes URL sections, or page_url filters one exact property-validated page with case-sensitive Google-side equality; never combine both. Device selects desktop/mobile/tablet, query_contains scopes query topics or query selects one case-sensitive exact query (never both), and country selects an ISO alpha-3 searcher country (not page language). Alternative countries (1-10) and devices (1-3) arrays select multiple values via Google-side OR filterLists; do not combine a list with its singular option. All selected dimensions combine with AND across the same five (or three preliminary) requests; scoped results are not property-wide. Finalized weeks return 7-day comparisons, top pages and query movers. Defaults end_date to 3 days ago; newer explicit dates show preliminary snapshots without week-over-week claims or SEO advice.',
+          'Generate a plain-language weekly Search Console report for Web (default), Image, Video or Google Search News-tab performance; Discover and Google News app are excluded because query rows are unavailable. Optional search_type is applied to every Google request, and non-Web reports avoid Web-specific SEO advice. Optional page_contains scopes URL sections, or page_url filters one exact property-validated page with case-sensitive Google-side equality; never combine both. Device selects desktop/mobile/tablet, query_contains scopes query topics or query selects one case-sensitive exact query (never both), and country selects an ISO alpha-3 searcher country (not page language). Alternative countries (1-10) and devices (1-3) arrays select multiple values via Google-side OR filterLists; do not combine a list with its singular option. All selected dimensions combine with AND across five default finalized requests, six with include_page_movers, or three preliminary requests; scoped results are not property-wide. Finalized weeks return 7-day comparisons, top pages and query movers. Defaults end_date to 3 days ago; newer explicit dates show preliminary snapshots without week-over-week claims or SEO advice.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           search_type: z.enum(['web', 'image', 'video', 'news']).default('web').describe(
@@ -5269,6 +5269,7 @@ class GscMcpRuntime {
           countries: z.array(z.string().trim().regex(/^[a-zA-Z]{3}$/, 'Use ISO 3166-1 alpha-3 country codes.')).min(1).max(10)
             .refine((values) => new Set(values.map((value) => value.toUpperCase())).size === values.length, 'Country list cannot contain duplicates.')
             .optional().describe('Optional 1-10 distinct searcher countries (ISO alpha-3), ORed at Google before aggregation. Use instead of country, never both; ANDed with device/page/query scopes.'),
+          include_page_movers: z.boolean().default(false).describe('Opt into one additional finalized previous-week page read, comparing exact unique pages observed in both up-to-10-row samples with the same scope. Missing rows are not zero. Preliminary snapshots still make only three requests and show no movement.'),
           end_date: SEARCH_CONSOLE_DATE_SCHEMA
             .optional()
             .describe(
@@ -5280,7 +5281,7 @@ class GscMcpRuntime {
         outputSchema: WEEKLY_DIGEST_OUTPUT_SCHEMA,
         annotations: READ_ONLY_ANNOTATIONS,
       },
-      async ({ site_url, end_date, page_contains, page_url, search_type = 'web', device, devices, query_contains, query, country, countries }) => {
+      async ({ site_url, end_date, page_contains, page_url, search_type = 'web', device, devices, query_contains, query, country, countries, include_page_movers = false }) => {
         if (page_contains && page_url) return toolError('Use page_contains or page_url, not both.');
         if (query !== undefined && query_contains !== undefined) return toolError('Use query or query_contains, not both.');
         if (page_url) assertUrlWithinSearchConsoleProperty(page_url, site_url, 'page_url');
@@ -5293,11 +5294,11 @@ class GscMcpRuntime {
         const rateLimitError = await this.rateLimitError(googleId, 'reports.weekly_digest');
         if (rateLimitError) return rateLimitError;
         // Preliminary snapshots make three current-week queries; finalized
-        // digests make five. Reserve the exact request count up front.
+        // digests make five, or six with page movers. Reserve the exact count.
         const sharedBudgetError = await this.rateLimitError(
           googleId,
           'analytics.query',
-          weeklyDigestAnalyticsRequestCount(resolvedEndDate, today),
+          weeklyDigestAnalyticsRequestCount(resolvedEndDate, today, include_page_movers),
           'reports.weekly_digest (shared Search Analytics quota)',
         );
         if (sharedBudgetError) return sharedBudgetError;
@@ -5319,6 +5320,7 @@ class GscMcpRuntime {
             devices,
             page_url,
             query,
+            include_page_movers,
           );
           const payload = { markdown };
           if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > COLLECTION_LIST_BYTE_BUDGET) {

@@ -11576,6 +11576,46 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('returns opt-in page movement through the read-only weekly digest tool', async () => {
+    const take = vi.fn(async (_bucket: string, _policy: { category: string }, _units: number) => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-page-movers-user', email: 'digest-page-movers@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: { markdown: string } }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        requests.push(body);
+        const page = body.dimensions[0] === 'page';
+        const clicks = body.startDate === '2026-09-11' ? 3 : 15;
+        return response({ rows: [{ keys: page ? ['https://example.com/de/pricing/'] : body.dimensions.length ? ['Technical SEO'] : [], clicks, impressions: 100, ctr: clicks / 100, position: 8 }] });
+      };
+      const result = await handler({ site_url: 'sc-domain:example.com', end_date: '2026-09-17', page_contains: '/de/', query: 'Technical SEO', countries: ['DEU', 'AUT'], include_page_movers: true });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent?.markdown).toContain('## Observed landing-page movement');
+      expect(result.structuredContent?.markdown).toContain('15 -> 3 (-12 clicks)');
+      expect(requests).toHaveLength(6);
+      expect(requests.filter((request) => (request.dimensions as string[])[0] === 'page')).toHaveLength(2);
+      for (const request of requests) {
+        expect(request.dimensionFilterGroups).toEqual([{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'contains', expression: '/de/' },
+          { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+        ], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }]);
+      }
+      expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([['weekly-digest', 1], ['search-analytics', 6]]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('rejects an oversized weekly digest without returning partial Markdown', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const server = await createGscMcpServer(
@@ -11668,7 +11708,7 @@ describe('Worker orchestration', () => {
     }
   });
 
-  it('reserves five shared Search Analytics units before running a weekly digest', async () => {
+  it.each([false, true])('reserves the exact finalized weekly digest budget (include_page_movers=%s)', async (includePageMovers) => {
     const take = vi.fn(async (_bucket: string, policy: { category: string }, _units: number) => ({
       allowed: policy.category !== 'search-analytics',
       retry_after_ms: 20_000,
@@ -11687,19 +11727,20 @@ describe('Worker orchestration', () => {
     );
     const tools = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, string>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
       }>;
     })._registeredTools;
 
     const result = await tools['reports.weekly_digest'].handler({
       site_url: 'sc-domain:example.com',
       end_date: '2026-09-17',
+      include_page_movers: includePageMovers,
     });
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain('Rate limit reached for reports.weekly_digest');
     expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([
       ['weekly-digest', 1],
-      ['search-analytics', 5],
+      ['search-analytics', includePageMovers ? 6 : 5],
     ]);
     expect(getAccessToken).not.toHaveBeenCalled();
   });
@@ -11722,13 +11763,14 @@ describe('Worker orchestration', () => {
     );
     const handler = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, string>) => Promise<{ isError?: boolean }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean }>;
       }>;
     })._registeredTools['reports.weekly_digest'].handler;
 
     const result = await handler({
       site_url: 'sc-domain:example.com',
       end_date: getSearchConsoleCalendarDate(),
+      include_page_movers: true,
     });
     expect(result.isError).toBe(true);
     expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([
