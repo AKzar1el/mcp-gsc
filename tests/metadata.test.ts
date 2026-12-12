@@ -1280,7 +1280,7 @@ test('weekly digest country scope is discoverable and documented as ISO alpha-3'
   const digestReadmeRow = readmeSource.split('**`reports.weekly_digest`**')[1]?.split('\n')[0] ?? '';
   assert.match(catalog, /country/);
   assert.match(registration, /country:\s*z\.string/);
-  assert.match(indexSource, /const markdown = await generateWeeklyDigest\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*\);/);
+  assert.match(indexSource, /const markdown = await generateWeeklyDigest\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*include_page_movers,\s*\);/);
   assert.match(registration, /countries:\s*z\.array/);
   assert.match(registration, /devices:\s*z\.array/);
   assert.match(readmeSource, /weekly reports, `reports\.weekly_digest` also accepts `countries`/);
@@ -1301,7 +1301,7 @@ test('capabilities catalog advertises supported insight filters and weekly repor
     ['insights.quick_wins', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
     ['insights.cannibalization', ['page_contains', 'query_contains', 'country', 'device']],
     ['insights.content_decay', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
-    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'devices', 'country', 'countries', 'query_contains']],
+    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'devices', 'country', 'countries', 'query_contains', 'include_page_movers']],
   ] as const) {
     const entry = catalog.split(`name: '${toolName}'`)[1]?.split('\n  },')[0] ?? '';
     assert.match(entry, /description:/, `${toolName} must have a capabilities description`);

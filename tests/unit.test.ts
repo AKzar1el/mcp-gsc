@@ -284,6 +284,73 @@ test('weekly digest reserves three preliminary or five finalized upstream reques
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-17', today), 5);
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-18', today), 3);
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-20', today), 3);
+  assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-17', today, true), 6);
+  assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-18', today, true), 3);
+});
+
+test('opt-in weekly page movement compares only exact unique returned pages with identical scope', async () => {
+  const { generateWeeklyDigest } = await import('../src/digest');
+  const page = (path: string, clicks: number, impressions: number) => ({
+    keys: [`https://example.com/${path}`], clicks, impressions, ctr: clicks / impressions, position: 8,
+  });
+  for (const scenario of ['final', 'incomplete', 'preliminary', 'ambiguous', 'aggregation', 'disjoint'] as const) {
+    const run = withMockFetch(
+      (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[]; dataState: string; type: string; dimensionFilterGroups: unknown; rowLimit: number };
+        assert.equal(body.type, 'image');
+        assert.deepEqual(body.dimensionFilterGroups, [{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'contains', expression: '/de/' },
+          { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+        ] }]);
+        const previous = body.startDate === '2026-09-07';
+        if (body.dimensions[0] === 'page') {
+          assert.equal(body.rowLimit, 10);
+          return json(200, {
+            rows: previous ? scenario === 'disjoint' ? [page('de/old-only', 40, 100)]
+              : [page('de/loss', 20, 100), page('de/gain', 0, 20), page('de/old-only', 40, 100), page('de/Different', 30, 100),
+                ...(scenario === 'ambiguous' ? [page('de/loss', 30, 100)] : [])]
+              : [page('de/loss', 5, 50), page('de/gain', 2, 200), page('de/new-only', 30, 100), page('de/different', 10, 100)],
+            ...(previous && scenario === 'incomplete' ? { metadata: { firstIncompleteDate: '2026-09-12' } } : {}),
+            ...(scenario === 'aggregation' ? { responseAggregationType: previous ? 'byProperty' : 'byPage' } : {}),
+          });
+        }
+        return json(200, { rows: [{ keys: body.dimensions.length ? ['example query'] : [], clicks: 30, impressions: 300, ctr: 0.1, position: 8 }] });
+      },
+      () => generateWeeklyDigest(
+        { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+        'sc-domain:example.com', '2026-09-20', undefined, scenario === 'preliminary' ? '2026-09-20' : '2026-09-24',
+        '/de/', 'image', 'mobile', undefined, undefined, undefined, undefined, undefined, undefined, true,
+      ),
+    );
+    if (scenario === 'ambiguous') {
+      await assert.rejects(run, /duplicate dimension tuple/);
+      continue;
+    }
+    const { result: report, calls } = await run;
+    assert.equal(calls.length, scenario === 'preliminary' ? 3 : 6);
+    if (scenario === 'incomplete' || scenario === 'preliminary') {
+      assert.doesNotMatch(report, /## Observed landing-page movement/);
+      assert.match(report, /No week-over-week comparisons/);
+      continue;
+    }
+    const movement = report.split('## Observed landing-page movement')[1]?.split('## What to do this week')[0];
+    assert.ok(movement);
+    if (scenario === 'aggregation') {
+      assert.match(movement, /Page movement withheld: Google reported inconsistent response aggregation/);
+      assert.doesNotMatch(movement, /de\/loss|de\/gain/);
+      continue;
+    }
+    if (scenario === 'disjoint') {
+      assert.match(movement, /0 exact pages observed in both/);
+      assert.match(movement, /No comparable exact page rows were returned/);
+      continue;
+    }
+    assert.match(movement, /2 exact pages observed in both/);
+    assert.match(movement, /de\/loss[^\n]*20.*5.*-15 clicks/);
+    assert.match(movement, /de\/gain[^\n]*20.*200.*\+180 impressions/);
+    assert.doesNotMatch(movement, /old-only|new-only|Different|different/);
+    assert.match(movement, /Missing rows are not measured zero/);
+  }
 });
 
 test('weekly digest withholds finalized comparisons when any source explicitly reports incomplete data', async () => {
