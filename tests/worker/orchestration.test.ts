@@ -3345,6 +3345,7 @@ describe('Worker orchestration', () => {
     );
     expect(quickWins?.description).toContain('max_ctr');
     expect(quickWins?.description).toContain('after Google pagination');
+    expect(quickWins?.description).toContain('include_page_summary');
   });
 
   it('advertises observed analytics comparison ranking and direction filters in capabilities', async () => {
@@ -7433,6 +7434,63 @@ describe('Worker orchestration', () => {
       expect(defaultResult.structuredContent.page_contains).toBeNull();
       expect(defaultResult.structuredContent.quick_wins).toHaveLength(2);
       expect(requests).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('summarizes qualifying exact quick-win pages before result pagination without extra reads', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'quick-wins-page-summary-user', email: 'quick-wins-page-summary@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const page = 'https://example.com/Guide';
+    const rows = [
+      { keys: ['a', page], clicks: 2, impressions: 120, ctr: 0.016, position: 11 },
+      { keys: ['b', page], clicks: 1, impressions: 130, ctr: 0.008, position: 12 },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        keys: ['other', 'https://example.com/page-' + i], clicks: 1, impressions: 200, ctr: 0.005, position: 12,
+      })),
+      { keys: ['excluded CTR', page], clicks: 80, impressions: 1000, ctr: 0.08, position: 11 },
+    ];
+    let requests = 0;
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(JSON.parse(String(init?.body)).dimensions).toEqual(['query', 'page']);
+        requests += 1;
+        return response({ rows });
+      };
+      const args = {
+        site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 100, min_position: 8, max_position: 20, max_ctr: 0.02, limit: 1, start_row: 0,
+      };
+      const ordinary = await registered['insights.quick_wins'].handler(args) as { structuredContent: Record<string, unknown> };
+      expect(ordinary.structuredContent).not.toHaveProperty('page_summary');
+      const first = await registered['insights.quick_wins'].handler({ ...args, include_page_summary: true }) as {
+        structuredContent: { page_summary: { pages: unknown[] }; quick_wins: unknown[] };
+      };
+      expect(first.structuredContent.quick_wins).toHaveLength(1);
+      expect(first.structuredContent.page_summary).toMatchObject({
+        qualifying_page_count: 12,
+        qualifying_query_page_rows: 13,
+        pages_truncated: true,
+        byte_limit_reached: false,
+        note: expect.stringContaining('not true landing-page totals'),
+      });
+      expect(first.structuredContent.page_summary.pages).toHaveLength(10);
+      expect(first.structuredContent.page_summary.pages[0]).toEqual({
+        page, qualifying_query_page_rows: 2, observed_clicks: 3, observed_impressions: 250,
+      });
+      const next = await registered['insights.quick_wins'].handler({ ...args, include_page_summary: true, start_row: 1 }) as {
+        structuredContent: { page_summary: unknown };
+      };
+      expect(next.structuredContent.page_summary).toEqual(first.structuredContent.page_summary);
+      expect(requests).toBe(3);
     } finally {
       globalThis.fetch = originalFetch;
     }

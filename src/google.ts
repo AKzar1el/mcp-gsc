@@ -1801,6 +1801,32 @@ export function processQuickWins(
     }));
 }
 
+export interface QuickWinPageSummary {
+  page: string;
+  qualifying_query_page_rows: number;
+  observed_clicks: number;
+  observed_impressions: number;
+}
+
+/** Group only qualifying, already-observed query/page rows, not true page totals. */
+export function summarizeQuickWinPages(rows: readonly QuickWinResult[]): QuickWinPageSummary[] {
+  const pages = new Map<string, QuickWinPageSummary>();
+  for (const row of rows) {
+    let page = pages.get(row.page);
+    if (!page) {
+      page = { page: row.page, qualifying_query_page_rows: 0, observed_clicks: 0, observed_impressions: 0 };
+      pages.set(row.page, page);
+    }
+    page.qualifying_query_page_rows += 1;
+    page.observed_clicks += row.clicks;
+    page.observed_impressions += row.impressions;
+  }
+  return [...pages.values()].sort((a, b) =>
+    b.observed_impressions - a.observed_impressions ||
+    b.qualifying_query_page_rows - a.qualifying_query_page_rows ||
+    compareExactSearchAnalyticsKeys(a.page, b.page));
+}
+
 export interface CannibalizationPage {
   page: string;
   clicks: number;

@@ -41,6 +41,9 @@ export function createQuickWinsInputSchema() {
         "Omit for Google's finalized-only default; 'all' includes recent preliminary Search Analytics rows that may still change. 'final' requests finalized data only.",
       ),
       ...QUICK_WINS_THRESHOLDS_SHAPE,
+      include_page_summary: z.boolean().default(false).describe(
+        'Opt in to a bounded summary of exact pages across all qualifying observed query/page rows before local result pagination. No additional Google requests; not true page totals or predicted gains.',
+      ),
       page_url: EXACT_PAGE_URL_SCHEMA.optional().describe(
         'Optional exact page URL within the selected Search Console property. Google applies a case-sensitive page equals filter before query/page pagination; use instead of page_contains to exclude similarly named sibling URLs.',
       ),

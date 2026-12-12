@@ -85,7 +85,7 @@
     },
     {
       "name": "insights.quick_wins",
-      "description": "Find high-impression query/page rows whose Search Console average position falls in the configured opportunity range; average position is not a literal current rank."
+      "description": "Find high-impression query/page rows whose Search Console average position falls in the configured opportunity range; average position is not a literal current rank. Optional include_page_summary groups qualifying observed rows by exact page, not true page totals."
     },
     {
       "name": "insights.cannibalization",

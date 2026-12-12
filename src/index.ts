@@ -33,6 +33,7 @@ import {
   getSitemap,
   comparableAveragePosition,
   processQuickWins,
+  summarizeQuickWinPages,
   processCannibalization,
   processContentDecay,
   requestIndexing,
@@ -699,6 +700,19 @@ const QUICK_WIN_OUTPUT_SCHEMA = {
       ...METRIC_OUTPUT_SCHEMA,
     }),
   ),
+  page_summary: z.object({
+    qualifying_page_count: z.number().int().nonnegative(),
+    qualifying_query_page_rows: z.number().int().nonnegative(),
+    pages: z.array(z.object({
+      page: z.string(),
+      qualifying_query_page_rows: z.number().int().nonnegative(),
+      observed_clicks: z.number().nonnegative(),
+      observed_impressions: z.number().nonnegative(),
+    })).max(10),
+    pages_truncated: z.boolean(),
+    byte_limit_reached: z.boolean(),
+    note: z.string(),
+  }).optional().describe('When requested, a bounded summary of all qualifying observed query/page rows before local pagination. Not true landing-page totals.'),
   pagination: SEARCH_ANALYTICS_PAGINATION_OUTPUT_SCHEMA,
   result_page: RESULT_PAGE_OUTPUT_SCHEMA,
 };
@@ -1322,7 +1336,7 @@ const TOOL_CATALOG = [
   {
     name: 'insights.quick_wins',
     description:
-      'Find observed query/page rows meeting an impression threshold and configurable average-position opportunity range (8-20 by default). Optional max_ctr (fraction 0-1, e.g. 0.02 for 2%) selects returned rows with CTR at or below the ceiling after Google pagination, not as a Google-side filter. Optional search_type selects Web (default), Image, Video, or News-tab opportunities; property-validated page_url (case-sensitive page equals) or page_contains (substring), plus exact query (case-sensitive query equals) or query_contains, scope the source. Use country or countries (1-10 ISO alpha-3 searcher countries), and device or devices (1-3 desktop/mobile/tablet); lists use Google-side OR within a dimension and AND across dimensions. Never mix singular and plural selectors for one dimension. Average position is not a literal current rank, and low CTR alone does not prove an SEO problem; selected surfaces and scoped rows are not property-wide totals.',
+      'Find observed query/page rows meeting an impression threshold and configurable average-position opportunity range (8-20 by default). Optional max_ctr (fraction 0-1, e.g. 0.02 for 2%) selects returned rows with CTR at or below the ceiling after Google pagination, not as a Google-side filter. Optional search_type selects Web (default), Image, Video, or News-tab opportunities; property-validated page_url (case-sensitive page equals) or page_contains (substring), plus exact query (case-sensitive query equals) or query_contains, scope the source. Use country or countries (1-10 ISO alpha-3 searcher countries), and device or devices (1-3 desktop/mobile/tablet); lists use Google-side OR within a dimension and AND across dimensions. Never mix singular and plural selectors for one dimension. Average position is not a literal current rank, and low CTR alone does not prove an SEO problem; selected surfaces and scoped rows are not property-wide totals. Set include_page_summary to true to group qualifying observed query/page rows by exact landing page before local pagination, without extra Google requests or inferred page totals.',
   },
   {
     name: 'insights.cannibalization',
@@ -1622,6 +1636,7 @@ class GscMcpRuntime {
                 '2. Call insights.quick_wins once with the exact dates, search_type, and identical optional page_url (case-sensitive Google page equals, not substring), page_contains (URL section; never together with page_url), query (case-sensitive Google query equals, never together with query_contains) or query_contains, country/device or countries/devices arrays. Pass arrays, not JSON string literals; never combine singular and plural forms for a dimension. List selectors use Google-side filterLists (OR within one dimension, AND across dimensions), not separate per-country or per-device measurements. Start with defaults (at least 100 impressions, average position 8-20). Only adjust thresholds for a stated reason; max_ctr is an optional fractional local filter (0.02 = 2%). Preserve original exact-page or section scope, exact query or topic and list scope in result interpretation and any continuation cursor; if unsupported, report the limitation instead of narrowing.',
                 OPPORTUNITY_FINALITY_PROMPT_GUARD,
                 '3. Prioritize at most three observed query/page pairs by supported impression, CTR and average-position evidence; report the exact scope, dates and search surface. Selected data is not property-wide when filters are applied. Average position is an aggregate, not a live rank, and low CTR alone does not prove a content or snippet problem.',
+                'For a page-focused review, set include_page_summary: true in the initial quick-wins call, not a second call. Once finality is established, use the bounded exact-page grouping to prioritize review; sums cover qualifying observed query/page rows only, not true page totals or predicted gains. Check source pagination and pages_truncated.',
                 query !== undefined
                   ? page_url
                     ? '4. Both the page and query are exact. Do not broaden either selector using a substring or another candidate; skip redundant drilldown and retain the same dates, search surface and searcher filters in measurement. Missing rows are not zero traffic.'
@@ -4017,12 +4032,12 @@ class GscMcpRuntime {
       'insights.quick_wins',
       {
         title: 'Identify SEO Quick Wins',
-        description: 'Find observed query/page Search Analytics rows with requested impressions and aggregate average positions (8-20 by default). Optional max_ctr selects observed low-CTR candidates locally after pagination, not proof of an SEO problem. Optional data_state all includes preliminary data; default is finalized only. Optional search_type selects Web, Image, Video or News tab, not Discover/Google News. Optional property-validated page_url uses Google-side case-sensitive page equals, mutually exclusive with page_contains URL-section substring; exact query uses case-sensitive Google query equals instead of query_contains topic. One country or countries (1-10 ISO alpha-3), and one device or devices (1-3 types), filter before pagination; list values OR within their dimension and AND across dimensions. No filter represents a property-wide or cross-surface total. Average position is an aggregate Search Console metric, not a literal current rank. Results are bounded with limit/start_row and pagination flags the local 100,000-row ceiling.',
+        description: 'Find observed query/page Search Analytics rows with requested impressions and aggregate average positions (8-20 by default). Optional max_ctr selects observed low-CTR candidates locally after pagination, not proof of an SEO problem. Optional data_state all includes preliminary data; default is finalized only. Optional search_type selects Web, Image, Video or News tab, not Discover/Google News. Optional property-validated page_url uses Google-side case-sensitive page equals, mutually exclusive with page_contains URL-section substring; exact query uses case-sensitive Google query equals instead of query_contains topic. One country or countries (1-10 ISO alpha-3), and one device or devices (1-3 types), filter before pagination; list values OR within their dimension and AND across dimensions. No filter represents a property-wide or cross-surface total. Average position is an aggregate Search Console metric, not a literal current rank. Results are bounded with limit/start_row and pagination flags the local 100,000-row ceiling. Set include_page_summary to true to group qualifying observed query/page rows by exact landing page before local pagination, without extra Google requests or inferred page totals.',
         inputSchema: createQuickWinsInputSchema(),
         outputSchema: z.object(QUICK_WIN_OUTPUT_SCHEMA),
         annotations: READ_ONLY_ANNOTATIONS,
       },
-      async ({ site_url, start_date, end_date, search_type = 'web', data_state, min_impressions, min_position, max_position, max_ctr, page_url, page_contains, query_contains, query, country, countries, device, devices, limit = DEFAULT_ANALYSIS_RESULT_LIMIT, start_row = 0 }) => {
+      async ({ site_url, start_date, end_date, search_type = 'web', data_state, min_impressions, min_position, max_position, max_ctr, include_page_summary = false, page_url, page_contains, query_contains, query, country, countries, device, devices, limit = DEFAULT_ANALYSIS_RESULT_LIMIT, start_row = 0 }) => {
         if (page_url && page_contains) throw new Error('Supply either page_contains or page_url, not both.');
         if (query !== undefined && query_contains !== undefined) return toolError('Use query or query_contains, not both.');
         if (page_url) assertUrlWithinSearchConsoleProperty(page_url, site_url, 'page_url');
@@ -4066,7 +4081,11 @@ class GscMcpRuntime {
         }, { beforeRetry: () => this.reserveSearchAnalyticsRetry(googleId) });
 
         const quickWins = processQuickWins(source.rows, min_impressions, min_position, max_position, max_ctr);
-        const bounded = windowKnownResults(quickWins, start_row, limit);
+        const pageSummaryBudget = 12_000;
+        const bounded = windowKnownResults(quickWins, start_row, limit,
+          include_page_summary ? STRUCTURED_RESULT_BYTE_BUDGET - pageSummaryBudget : undefined);
+        const groupedPages = include_page_summary ? summarizeQuickWinPages(quickWins) : undefined;
+        const boundedPages = groupedPages ? takeBoundedItems(groupedPages, 10, pageSummaryBudget) : undefined;
         const payload = {
           site_url,
           start_date,
@@ -4091,6 +4110,14 @@ class GscMcpRuntime {
             + (search_type !== 'web' ? ' Only this selected search surface is represented, not combined Web or all-search traffic.' : '')
             + ' Rows without an identified query or page cannot establish an actionable quick win.',
           quick_wins: bounded.items,
+          ...(groupedPages && boundedPages ? { page_summary: {
+            qualifying_page_count: groupedPages.length,
+            qualifying_query_page_rows: quickWins.length,
+            pages: boundedPages.items,
+            pages_truncated: boundedPages.items.length < groupedPages.length,
+            byte_limit_reached: boundedPages.byteLimitReached,
+            note: 'Ranked by summed observed impressions across qualifying returned query/page rows, before local result pagination. These are not true landing-page totals, complete query counts, or estimates of future traffic. Missing rows are unknown.',
+          } } : {}),
           pagination: paginationMetadata(source),
           result_page: bounded.resultPage,
         };
