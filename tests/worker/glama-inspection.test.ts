@@ -185,6 +185,37 @@ describe('Glama inspection mode', () => {
     expect(patternCount).toBeGreaterThan(0);
   });
 
+  it('advertises the complete observed content-decay evidence in tools/list', async () => {
+    const inspectionEnv: InspectionEnv = {
+      ...workerEnv,
+      GLAMA_INSPECTION_MODE: 'true',
+      GSC_ACCESS_MODE: 'readonly',
+    };
+    const reply = await callWorker(
+      request({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      inspectionEnv,
+    );
+    expect(reply.status).toBe(200);
+    const envelope = await readJsonRpc(reply);
+    const tools = (envelope.result as {
+      tools: Array<{ name: string; outputSchema?: { properties: Record<string, unknown>; required: string[] } }>;
+    }).tools;
+    const schema = tools.find((tool) => tool.name === 'insights.content_decay')?.outputSchema;
+    expect(schema?.required).toEqual(expect.arrayContaining([
+      'observed_click_loss', 'observed_click_gain', 'observed_decay_by_classification',
+    ]));
+    expect(schema?.properties.observed_click_gain).toMatchObject({
+      properties: { all_gaining_pages: { type: 'number' }, gaining_page_count: { type: 'integer' } },
+    });
+    expect(schema?.properties.observed_decay_by_classification).toMatchObject({
+      properties: {
+        likely_decay: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+        weak_insufficient_evidence: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+        improving_visibility_with_click_volatility: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+      },
+    });
+  });
+
   it('exposes guided prompts through the client-facing MCP protocol without provider access', async () => {
     const inspectionEnv: InspectionEnv = {
       ...workerEnv,
