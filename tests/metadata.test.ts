@@ -81,7 +81,9 @@ const cursorSkills = [
     name: 'gsc-indexing-triage',
     requiredTerms: ['urls.inspect', 'indexing.request', 'not a live URL test',
       'not_indexed_coverage_groups', '1-based positions', 'unavailable_positions',
-      'omitted_positions', 'health_summary', 'Do not split or repeat a refused batch'],
+      'omitted_positions', 'health_summary', 'Do not split or repeat a refused batch',
+      'gsc-url-index-visibility-review', 'analytics.query', 'preliminary_data_possible',
+      'response_aggregation_type', 'byPage', 'inspection_url', 'stop before optional follow-up reads'],
   },
   {
     path: 'skills/gsc-search-opportunities/SKILL.md',
@@ -161,6 +163,38 @@ test('property readiness skill provides exact-property and bounded-discovery rou
   assert.match(source, /Do not request or display OAuth tokens/);
   assert.match(source, /--check-config/);
 });
+test('indexing triage skill cross-checks exact-page visibility with matched finalized evidence', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'indexing triage must include a copyable direct Analytics request');
+  const args = JSON.parse(example[1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14',
+    search_type: 'web', data_state: 'final', aggregation_type: 'auto',
+    dimensions: [], row_limit: 1, start_row: 0,
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' },
+        { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+      ],
+      filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }],
+    }],
+  });
+  assert.match(source, /for the earlier window change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`/);
+  assert.deepEqual(assertShiftWindows({
+    earlier: { start: '2026-10-01', end: '2026-10-07' },
+    later: { start: args.start_date, end: args.end_date },
+  }), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.ok(indexSource.includes("'gsc-url-index-visibility-review'"));
+  assert.match(source, /both finalized aggregate rows exist and `response_aggregation_type` is `byPage` in both responses/);
+  assert.match(source, /Missing aggregate rows are unknown, not measured zero/);
+  assert.match(source, /Do not inspect automatically if the analytics evidence is provisional/);
+  assert.match(source, /URL Inspection cannot inherit query, country, device or search-surface scope/);
+  assert.match(source, /call `urls.inspect` once with the same `site_url` and `inspection_url` equal to the exact page URL/);
+});
+
 test('weekly review skill maps exact and plural digest scope into the analytics filter contract', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
   const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);

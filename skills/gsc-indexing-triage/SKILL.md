@@ -17,6 +17,41 @@ Use this skill when the user asks whether a URL is indexed, why indexing looks w
 5. Use `indexing.request` only for Google's supported content classes: a page with `JobPosting`, or a livestream page with `BroadcastEvent` inside `VideoObject`. The property must satisfy the tool's owner-level authorization checks.
 6. Use `indexing.remove` only for a previously eligible Indexing API page after the URL already returns HTTP 404/410 or exposes a robots `noindex` meta directive. Treat the `URL_DELETED` result as a notification receipt, not proof that removal completed.
 
+## One exact page: traffic versus indexed state
+
+When a user asks whether a landing page's lost visibility is related to indexing, use `gsc-url-index-visibility-review` in prompt-capable clients. Otherwise, follow the direct-tool route below. This read-only cross-check is not a batch indexing audit; do not run it separately for every URL in a batch by default.
+
+1. Verify the exact `site_url` with `sites.get` and retain the exact, property-valid `page_url`. Choose two adjacent seven-day inclusive Pacific windows ending at least three Pacific days before today, within the available Search Analytics history. Preserve the same search surface and exact page filter in both windows.
+2. With normal read quota available, call `analytics.query` once per window with `dimensions: []`, `row_limit: 1`, `start_row: 0`, `aggregation_type: "auto"` and `data_state: "final"`. Use Google's case-sensitive page `equals` filter, not a URL substring. The following fictional example is for the later window; for the earlier window change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`. Replace the illustrative property, URL, dates and query/market scope with the user's confirmed inputs.
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date": "2026-10-08",
+  "end_date": "2026-10-14",
+  "search_type": "web",
+  "data_state": "final",
+  "aggregation_type": "auto",
+  "dimensions": [],
+  "row_limit": 1,
+  "start_row": 0,
+  "dimension_filter_groups": [{
+    "groupType": "and",
+    "filters": [
+      {"dimension": "page", "operator": "equals", "expression": "https://example.com/de/pricing/"},
+      {"dimension": "query", "operator": "equals", "expression": "Technical SEO"}
+    ],
+    "filterLists": [{"dimension": "country", "expressions": ["DEU", "AUT"]}]
+  }]
+}
+```
+
+An optional exact query uses `equals` (case-sensitive) or a query topic uses `contains`, never both. For country/device, use an uppercase `equals` filter for one value or uppercase `filterLists` for multiple values (OR within a dimension, AND across dimensions); omit absent filters. Searcher country is not page language. Do not drop filters to make a request work. Discover, Google News and `webMultimodal` do not support text-query filters; stop rather than broaden the question. Discover and Google News do not report average position. In prompt arguments use `page_url`, optional `query` or `query_contains`, and comma-separated strings for plural `countries`/`devices`, not the direct tool's filter object.
+
+3. Check `preliminary_data_possible` in each response, including empty results. If true, label evidence provisional, withhold movement classifications and recommendations, and stop before optional follow-up reads. Recheck the same scope after finalization. Compare clicks, impressions and CTR only when both finalized aggregate rows exist and `response_aggregation_type` is `byPage` in both responses. Missing aggregate rows are unknown, not measured zero; missing or different aggregation makes the comparison unverified. Report such observations separately, without absolute/percentage differences or index-visibility correlations. For measured zero baselines, do not invent a percentage change.
+4. Only when independently useful and authorized, call `urls.inspect` once with the same `site_url` and `inspection_url` equal to the exact page URL. Do not inspect automatically if the analytics evidence is provisional, or repeat a refused inspection. The normal 20-inspections-per-user-per-day safety guard applies; retries consume additional units and no remaining-budget counter is available. If inspection is unavailable, retain the independently observed Analytics evidence.
+5. Report the two matched periods and separately report the indexed-version verdict, coverage label, crawl timestamp and canonical pair when available. URL Inspection cannot inherit query, country, device or search-surface scope, is not a live URL test, and cannot prove when or why a traffic change happened or eligibility for a specific Search surface. State one separately justified next check only; never request indexing, remove a URL or change a sitemap as part of this review.
+
 ## Safety and provider-truth rules
 
 - For batch `canonical_comparison`, map `matching_positions`, `differing_positions` and `unavailable_positions` to the 1-based ordered successful inspection evidence (failed rows are excluded). Compare exact valid HTTP(S) canonical strings, not resource identity. Missing or invalid pairs and absent summaries are unknown; differing strings may justify a separate live canonical check, not a confirmed cause. Raw values may be omitted for size; never reconstruct them.
