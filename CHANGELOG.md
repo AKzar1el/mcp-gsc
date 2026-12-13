@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Expose the existing read-only Search appearance comparison in the bundled search-opportunities Agent Skill, with copyable matched-window requests, exact scope and optional evidence-gated drilldown for clients without MCP prompts; no new API calls or OAuth scopes.
 - Expose the existing exact landing-page query-overlap workflow in the bundled search-opportunities Agent Skill, with copyable scoped arguments and evidence-safe follow-up guidance for clients without MCP prompts; no new API calls or OAuth scopes.
 - Summarize observed content-decay page counts and gross click losses by evidence classification before result filtering and pagination, with no extra Search Analytics requests; declare the existing click-gain evidence in the MCP output schema.
 - Add opt-in sitemap review-priority ordering before pagination, surfacing reported errors, warnings, pending status and missing download timestamps ahead of other entries; guided sitemap health reviews use this order with unchanged Google read quotas and default path ordering.

@@ -200,6 +200,8 @@ To investigate observed rich-result and Search appearance visibility, **`gsc-sea
 
 Supply `query` instead of `query_contains` to isolate one exact case-sensitive query with Google's equality filter in both finalized weeks and any page drilldown. When both `page_url` and `query` are supplied, the prompt skips the redundant optional page/query grouping rather than widening either filter or spending an additional read.
 
+Clients that install the bundled Agent Skills can use the `gsc-search-opportunities` skill's Search appearance workflow even without MCP prompt support: two matched `analytics.query` reads and at most one evidence-gated drilldown, preserving the original page/query and searcher scope.
+
 Search Appearance guidance calculates both inclusive seven-day Pacific date windows explicitly. When `end_date` is omitted, it uses the latest usually finalized day (three Pacific calendar days before today); an explicitly newer end date is rejected rather than treated as finalized evidence. The prompt does not fetch data itself.
 
 Even with finalized-only requests, Search Appearance reviews check `preliminary_data_possible` in both discovery responses. If either period is incomplete, the guidance retains separate observed metrics, withholds movement conclusions and recommendations, and skips the optional drilldown. Preliminary drilldown results cannot support additional conclusions.
