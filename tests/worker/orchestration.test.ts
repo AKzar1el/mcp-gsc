@@ -9123,9 +9123,9 @@ describe('Worker orchestration', () => {
         ] });
       };
 
-      const analyze = async (classification_filter?: string) => {
+      const analyze = async (classification_filter?: string, start_row = 0, limit = 10) => {
         const result = await registered['insights.content_decay'].handler({
-          site_url: 'sc-domain:example.com', compare_days: 14,
+          site_url: 'sc-domain:example.com', compare_days: 14, start_row, limit,
           ...(classification_filter ? { classification_filter } : {}),
         });
         return (result as { structuredContent: {
@@ -9133,17 +9133,24 @@ describe('Worker orchestration', () => {
           min_click_loss: number | null;
           assessment_count: number;
           decay_count: number;
+          observed_decay_by_classification: Record<string, { page_count: number; click_loss: number }>;
           decay_results: Array<{ page: string; classification: string }>;
           observed_page_overlap: { comparable_count: number };
           result_page: { total_count: number };
         } }).structuredContent;
       };
 
-      const all = await analyze();
+      const all = await analyze(undefined, 0, 2);
       expect(all.classification_filter).toBe('all');
       expect(all.decay_results.map((r) => r.classification)).toEqual([
-        'likely_decay', 'weak_insufficient_evidence', 'improving_visibility_with_click_volatility',
+        'likely_decay', 'weak_insufficient_evidence',
       ]);
+      expect(all.result_page.total_count).toBe(3);
+      expect(all.observed_decay_by_classification).toEqual({
+        likely_decay: { page_count: 1, click_loss: 50 },
+        weak_insufficient_evidence: { page_count: 1, click_loss: 2 },
+        improving_visibility_with_click_volatility: { page_count: 1, click_loss: 2 },
+      });
       const likely = await analyze('likely_decay');
       expect(likely.classification_filter).toBe('likely_decay');
       expect(likely.decay_results.map((r) => r.page)).toEqual(['https://example.com/declining']);
@@ -9151,8 +9158,10 @@ describe('Worker orchestration', () => {
       expect(likely.assessment_count).toBe(3);
       expect(likely.decay_count).toBe(1);
       expect(likely.observed_page_overlap.comparable_count).toBe(3);
+      expect(likely.observed_decay_by_classification).toEqual(all.observed_decay_by_classification);
       const improving = await analyze('improving_visibility_with_click_volatility');
       expect(improving.decay_results.map((r) => r.page)).toEqual(['https://example.com/improving']);
+      expect(improving.observed_decay_by_classification).toEqual(all.observed_decay_by_classification);
       expect(all.min_click_loss).toBeNull();
       expect(requests).toBe(6);
     } finally {
@@ -9192,6 +9201,7 @@ describe('Worker orchestration', () => {
           assessment_count: number;
           decay_count: number;
           observed_click_loss: { all_declining_pages: number; likely_decay_pages: number; note: string };
+          observed_decay_by_classification: Record<string, { page_count: number; click_loss: number }>;
           decay_results: Array<{ page: string }>;
           observed_page_overlap: { comparable_count: number };
           result_page: { total_count: number };
@@ -9205,6 +9215,11 @@ describe('Worker orchestration', () => {
       expect(prioritized.decay_count).toBe(1);
       expect(prioritized.observed_click_loss.all_declining_pages).toBe(52);
       expect(prioritized.observed_click_loss.likely_decay_pages).toBe(50);
+      expect(prioritized.observed_decay_by_classification).toEqual({
+        likely_decay: { page_count: 1, click_loss: 50 },
+        weak_insufficient_evidence: { page_count: 1, click_loss: 2 },
+        improving_visibility_with_click_volatility: { page_count: 0, click_loss: 0 },
+      });
       expect(prioritized.observed_click_loss.note).toContain('not property-wide');
       expect((prioritized as unknown as { observed_click_gain: { all_gaining_pages: number; gaining_page_count: number } }).observed_click_gain).toMatchObject({
         all_gaining_pages: 0, gaining_page_count: 0,
@@ -9219,6 +9234,7 @@ describe('Worker orchestration', () => {
       expect(combined.assessment_count).toBe(2);
       expect(combined.result_page.total_count).toBe(0);
       expect(combined.observed_click_loss).toEqual(prioritized.observed_click_loss);
+      expect(combined.observed_decay_by_classification).toEqual(prioritized.observed_decay_by_classification);
       expect(requests).toBe(6);
     } finally {
       globalThis.fetch = originalFetch;

@@ -878,6 +878,16 @@ const CONTENT_DECAY_OUTPUT_SCHEMA = {
     likely_decay_pages: z.number().nonnegative(),
     note: z.string(),
   }),
+  observed_click_gain: z.object({
+    all_gaining_pages: z.number().nonnegative(),
+    gaining_page_count: z.number().int().nonnegative(),
+    note: z.string(),
+  }),
+  observed_decay_by_classification: z.object({
+    likely_decay: z.object({ page_count: z.number().int().nonnegative(), click_loss: z.number().nonnegative() }),
+    weak_insufficient_evidence: z.object({ page_count: z.number().int().nonnegative(), click_loss: z.number().nonnegative() }),
+    improving_visibility_with_click_volatility: z.object({ page_count: z.number().int().nonnegative(), click_loss: z.number().nonnegative() }),
+  }).describe('Unfiltered observed comparable declining pages and gross click loss by heuristic classification, before local filters or result pagination. Not property-wide loss or proof of cause.'),
   decay_results: z.array(
     z.object({
       page: z.string(),
@@ -4426,6 +4436,16 @@ class GscMcpRuntime {
         const recentRows = recentSource.rows.filter(hasIdentifiedSearchAnalyticsKey);
         const previousRows = previousSource.rows.filter(hasIdentifiedSearchAnalyticsKey);
         const decayResults = processContentDecay(recentRows, previousRows);
+        const observedDecayByClassification = {
+          likely_decay: { page_count: 0, click_loss: 0 },
+          weak_insufficient_evidence: { page_count: 0, click_loss: 0 },
+          improving_visibility_with_click_volatility: { page_count: 0, click_loss: 0 },
+        };
+        for (const result of decayResults) {
+          const bucket = observedDecayByClassification[result.classification];
+          bucket.page_count += 1;
+          bucket.click_loss -= result.click_difference;
+        }
         const recentPages = new Set(recentRows.map((row) => row.keys[0]));
         const previousPages = new Set(previousRows.map((row) => row.keys[0]));
         const comparableCount = [...recentPages].filter((page) => previousPages.has(page)).length;
@@ -4479,14 +4499,11 @@ class GscMcpRuntime {
             previous_only_count: previousPages.size - comparableCount,
             note: 'Counts refer to distinct nonblank page identifiers returned in each Google response, even when optional average position is absent. An absent page row is not evidence of zero traffic, and no unmatched page is classified as decay.',
           },
-          decay_count: decayResults.filter(
-            (result) => result.classification === 'likely_decay',
-          ).length,
+          decay_count: observedDecayByClassification.likely_decay.page_count,
           assessment_count: decayResults.length,
           observed_click_loss: {
-            all_declining_pages: decayResults.reduce((total, result) => total - result.click_difference, 0),
-            likely_decay_pages: decayResults.reduce((total, result) =>
-              total + (result.classification === 'likely_decay' ? -result.click_difference : 0), 0),
+            all_declining_pages: Object.values(observedDecayByClassification).reduce((total, bucket) => total + bucket.click_loss, 0),
+            likely_decay_pages: observedDecayByClassification.likely_decay.click_loss,
             note: 'Sum of observed click declines for comparable returned page rows before local result filters or pagination; not property-wide traffic lost. Missing Google rows are not measured zeros, and declines do not establish a cause.',
           },
           observed_click_gain: {
@@ -4494,6 +4511,7 @@ class GscMcpRuntime {
             gaining_page_count: observedGains.pages,
             note: 'Positive click changes among pages returned in both periods, including rows without optional average position, before local result filters or pagination; not property-wide growth or a net-traffic estimate. Missing Google rows are not measured zeros, and gains do not explain losses.',
           },
+          observed_decay_by_classification: observedDecayByClassification,
           decay_results: bounded.items,
           pagination: {
             recent: paginationMetadata(recentSource),
