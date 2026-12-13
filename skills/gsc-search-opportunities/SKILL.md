@@ -20,7 +20,7 @@ Use this skill when the user asks what to optimize next, which queries or pages 
 
 - Use `page_url` for an exact property-validated URL or `page_contains` for a URL section such as `/de/`, never both. Use `query` for exact case-sensitive text or `query_contains` for a topic substring, never both.
 - Use `country` or `countries` (1-10 distinct ISO 3166-1 alpha-3 codes), and `device` or `devices` (1-3 distinct device types), never both forms of the same dimension. Google-side `filterLists` OR values within a dimension and AND selected dimensions before pagination. A combined segment is not separately measured countries/devices.
-- For overlap discovery, retain competing pages: `insights.cannibalization` accepts a page section but not an exact page filter. Do not use a property-wide overlap result as if it were the original exact-page sample. If the question is explicitly about competing pages for an exact query, use `insights.query_pages` with that exact query and the agreed section/market/device scope.
+- For overlap discovery, retain competing pages: `insights.cannibalization` accepts a page section but not a Google-side exact page filter. Use `focus_page_url` instead of `page_contains` for one exact qualifying landing page while retaining the other observed competing pages. Do not substitute `page_url` or a page substring. If the question is explicitly about competing pages for an exact query, use `insights.query_pages` with that exact query and the agreed section/market/device scope.
 - Query-centric quick wins and overlap support Web, Image, Video and the Search News tab. `insights.content_decay` additionally supports `webMultimodal` for page-only analysis without query filters; use `analytics.query` for Discover or Google News click/impression trends instead.
 
 ### Example: an exact-query opportunity in two markets
@@ -43,6 +43,28 @@ Example arguments for `insights.quick_wins` (replace the property and dates with
 ```
 
 If evidence is finalized and a page-overlap question remains, use `insights.query_pages` with the same exact query, section, dates, search surface and lists; do not broaden to every query containing "technical seo". Prompt-capable clients may instead retrieve `gsc-quick-win-review` with the same scope arguments (omit the tool-only `data_state` and `limit`; MCP prompt list arguments are strings, e.g. `DEU,AUT` and `mobile,desktop`). Prompt retrieval itself makes no Google request; executing read tools consumes their normal quotas.
+
+### Exact landing-page overlap review
+
+When a user asks whether other pages compete with one known landing page, call `insights.cannibalization` with its exact case-sensitive URL inside the authorized property. Example arguments (replace property, URL and dates with the authorized finalized scope):
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date": "2026-10-01",
+  "end_date": "2026-10-07",
+  "search_type": "web",
+  "data_state": "final",
+  "focus_page_url": "https://example.com/de/Guide/",
+  "countries": ["DEU", "AUT"],
+  "devices": ["mobile", "desktop"],
+  "limit": 5
+}
+```
+
+`focus_page_url` is a local candidate selector, not a Google-side page filter. Never combine it with `page_contains` or replace it with page equality. The focused URL must meet the same impression and observed-share thresholds as its competitors. Use the defaults initially. Its qualifying queries are selected before result pagination, the original observed impression-share denominator is retained, and the focus page is returned first even when competitor details are bounded. Inspect source pagination, `result_page`, and `pages_truncated` before interpreting shares or claiming coverage. No candidate is not proof of no overlap; other pages can serve different languages or intents legitimately.
+
+Check `preliminary_data_possible` before prioritizing candidates; if true, report only provisional observations and stop. If finalized, report up to three observed queries with the focus URL, qualifying competitors, clicks, impressions and observed shares. If one exact observed query warrants a separate quota-bounded `insights.query_pages` read, omit `focus_page_url` to retain competing URLs, preserve property, dates, search surface and searcher scope, and use the exact query rather than a substring. The focus is not a provider traffic filter. Prompt-capable clients may retrieve `gsc-query-overlap-review` with the same focus URL and scope (omit `data_state` and `limit`; lists are prompt strings). No extra provider requests are introduced by selecting the focus URL, and no write operations are needed.
 
 ### Historical content-decay shortlist
 

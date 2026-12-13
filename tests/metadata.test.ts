@@ -235,6 +235,27 @@ test('search opportunity skill provides a schema-valid exact-query multi-segment
     assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
   }
 });
+test('search opportunity skill exposes exact landing-page overlap without discarding competing pages', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const section = source.split('### Exact landing-page overlap review')[1]?.split('\n### ')[0];
+  assert.ok(section, 'skill must expose the existing exact-page overlap workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'direct-tool clients need copyable overlap arguments');
+  assert.deepEqual(JSON.parse(example[1]), {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-01', end_date: '2026-10-07', search_type: 'web',
+    data_state: 'final', focus_page_url: 'https://example.com/de/Guide/',
+    countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'], limit: 5,
+  });
+  assert.match(section, /local candidate selector, not a Google-side page filter/);
+  assert.match(section, /same impression and observed-share thresholds/);
+  assert.match(section, /check `preliminary_data_possible` before prioritizing/i);
+  assert.match(section, /no candidate is not proof of no overlap/i);
+  assert.match(section, /`pages_truncated`/);
+  assert.match(section, /`insights\.query_pages`[\s\S]*omit `focus_page_url`[\s\S]*retain competing URLs/);
+  assert.match(source, /Use `focus_page_url` instead of `page_contains` for one exact qualifying landing page/);
+});
+
 test('bundled visibility incident skill provides a scoped, quota-bounded timeline example', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-visibility-incident/SKILL.md'), 'utf8');
   const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
