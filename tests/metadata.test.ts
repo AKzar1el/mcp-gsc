@@ -93,6 +93,16 @@ const cursorSkills = [
       'stop before optional follow-up reads', 'Do not turn a missing row into zero traffic',
     ],
   },
+  {
+    path: 'skills/gsc-visibility-incident/SKILL.md',
+    name: 'gsc-visibility-incident',
+    requiredTerms: [
+      'diagnostics.incident_timeline', 'diagnostics.query_page_shift', 'analytics.compare',
+      'all_days_reported_and_final', 'comparison.status', 'complete_observed', 'property_control',
+      'Missing dates are unknown, not zero', 'at most one comparison', 'filterLists',
+      'Never remove a filter', 'Never call Search Console write tools', 'not a page language',
+    ],
+  },
 ] as const;
 
 test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
@@ -118,7 +128,7 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
 
   assert.match(
     readmeSource,
-    /Cursor plugin[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities/i,
+    /Cursor plugin[\s\S]*four bundled Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident/i,
     'README must make the bundled Cursor workflow skills discoverable',
   );
   assert.match(
@@ -167,6 +177,32 @@ test('search opportunity skill provides a schema-valid exact-query multi-segment
     assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
   }
 });
+test('bundled visibility incident skill provides a scoped, quota-bounded timeline example', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-visibility-incident/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'incident skill must include a copyable direct tool example');
+  const args = JSON.parse(example[1]);
+  const plan = planIncidentTimeline(args);
+  assert.equal(args.data_state, 'final');
+  assert.equal(plan.window_selection, 'explicit');
+  assert.deepEqual(assertShiftWindows({
+    earlier: { start: plan.baseline.start_date, end: plan.baseline.end_date },
+    later: { start: plan.incident.start_date, end: plan.incident.end_date },
+  }), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.equal(plan.search_analytics_request_budget, 2);
+  assert.ok(plan.control_query);
+  assert.equal(plan.aggregate_query, undefined);
+  assert.deepEqual(plan.daily_query.dimensionFilterGroups, [{
+    groupType: 'and',
+    filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+    filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }],
+  }]);
+  for (const prompt of ['gsc-visibility-incident-review', 'gsc-daily-onset-review']) {
+    assert.ok(indexSource.includes(`'${prompt}'`), `Missing prompt: ${prompt}`);
+    assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
+  }
+});
+
 test('visibility incident playbook links supported prompts and preserves read-only evidence boundaries', () => {
   assert.match(readmeSource, /\[read-only visibility incident playbook\]\(docs\/visibility-incident-investigation\.md\)/);
 
@@ -266,7 +302,7 @@ test('Gemini CLI extension bundles the verified MCP endpoint and workflow skills
   );
   assert.match(
     readmeSource,
-    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities/i,
+    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*same four Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident/i,
     'README must document Gemini extension installation plus bundled workflow skills',
   );
   assert.match(
@@ -290,7 +326,7 @@ test('GitHub Copilot plugin bundles the existing MCP config and workflow skills'
   );
   assert.match(
     readmeSource,
-    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same three Agent Skills[\s\S]*local loopback MCP configuration/i,
+    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same four Agent Skills[\s\S]*local loopback MCP configuration/i,
     'README must document marketplace and direct Copilot install paths plus bundled components',
   );
   assert.match(
