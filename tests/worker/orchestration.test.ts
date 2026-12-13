@@ -2097,6 +2097,9 @@ describe('Worker orchestration', () => {
       expect(guidance).not.toContain('actual inspection quota consumption');
       expect(guidance).toContain('index_status_counts');
       expect(guidance).toContain('not_indexed_coverage_groups');
+      expect(guidance).toContain('canonical_comparison');
+      expect(guidance).toContain('differing_positions');
+      expect(guidance).toContain('not a finding of distinct resources');
       expect(guidance).toContain('never treat a missing summary as zero affected URLs');
       expect(guidance).toContain('not confirmed live-page root causes');
       expect(guidance).toContain('unknown');
@@ -4888,16 +4891,16 @@ describe('Worker orchestration', () => {
     const originalFetch = globalThis.fetch;
     const inspectionUrls = Array.from({ length: 10 }, (_, i) => `https://example.com/${i + 1}`);
     const statuses = [
-      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed' },
-      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed' },
+      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://example.com/A', userCanonical: 'https://example.com/a' },
+      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed', googleCanonical: 'https://example.com/2', userCanonical: 'https://example.com/2' },
       { verdict: 'FAIL', coverageState: 'Crawled - currently not indexed' },
-      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed' },
-      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed' },
-      { verdict: 'NEUTRAL' },
+      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://other.example/4', userCanonical: 'https://example.com/4' },
+      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'not a URL', userCanonical: 'https://example.com/5' },
+      { verdict: 'NEUTRAL', googleCanonical: '', userCanonical: 'https://example.com/6' },
       { verdict: 'FAIL', coverageState: 'x'.repeat(1_000) },
       undefined,
-      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed' },
-      { verdict: 'FAIL', coverageState: '   ' },
+      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed', googleCanonical: 'https://example.com/9', userCanonical: 'https://example.com/9' },
+      { verdict: 'FAIL', coverageState: '   ', googleCanonical: 'ftp://example.com/10', userCanonical: 'https://example.com/10' },
     ];
     let providerCalls = 0;
     try {
@@ -4917,6 +4920,7 @@ describe('Worker orchestration', () => {
         structuredContent: {
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
           not_indexed_coverage_groups: unknown;
+          canonical_comparison: unknown;
           failed_count: number;
           results: Array<{ inspection_url: string }>;
         };
@@ -4935,6 +4939,12 @@ describe('Worker orchestration', () => {
         omitted_positions: [7],
       });
       expect(JSON.parse(result.content[0].text).not_indexed_coverage_groups).toEqual(payload.not_indexed_coverage_groups);
+      expect(payload.canonical_comparison).toEqual({
+        matching_positions: [2, 9],
+        differing_positions: [1, 4],
+        unavailable_positions: [3, 5, 6, 7, 10],
+      });
+      expect(JSON.parse(result.content[0].text).canonical_comparison).toEqual(payload.canonical_comparison);
       expect(providerCalls).toBe(10);
       expect(take).toHaveBeenCalledTimes(1);
     } finally {
@@ -4982,6 +4992,8 @@ describe('Worker orchestration', () => {
               coverageState: inspectionUrl.endsWith('/huge-a')
                 ? 'oversized-status-'.repeat(5_000)
                 : 'Submitted and indexed',
+              googleCanonical: 'https://example.com/canonical',
+              userCanonical: inspectionUrl,
             },
             richResultsResult: {
               details: inspectionUrl.endsWith('/small') ? 'normal' : 'x'.repeat(65_000),
@@ -5001,6 +5013,7 @@ describe('Worker orchestration', () => {
           failed_count: number;
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
           not_indexed_coverage_groups: unknown;
+          canonical_comparison: unknown;
           raw_results_omitted_count: number;
           results: Array<{
             inspection_url: string;
@@ -5024,6 +5037,11 @@ describe('Worker orchestration', () => {
         omitted_positions: [],
       });
       expect(payload.results.map((entry) => entry.inspection_url)).toEqual(inspectionUrls);
+      expect(payload.canonical_comparison).toEqual({
+        matching_positions: [],
+        differing_positions: [1, 2, 4, 5],
+        unavailable_positions: [],
+      });
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'indexed')).toHaveLength(2);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'not_indexed')).toHaveLength(1);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'unknown')).toHaveLength(1);
