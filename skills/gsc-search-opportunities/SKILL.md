@@ -1,19 +1,19 @@
 ---
 name: gsc-search-opportunities
-description: Find evidence-backed Search Console optimization opportunities from query and page data without treating partial Search Analytics rows as exhaustive or causal proof.
+description: Find evidence-backed Search Console optimization opportunities from query, page and Search appearance data without treating partial Search Analytics rows as exhaustive or causal proof.
 ---
 
 # GSC search opportunities
 
-Use this skill when the user asks what to optimize next, which queries or pages have upside, whether pages compete for the same query, or which content appears to be declining.
+Use this skill when the user asks what to optimize next, which queries or pages have upside, whether pages compete for the same query, which content appears to be declining, or whether observed rich-result visibility has changed.
 
 ## Workflow
 
 1. Resolve one exact authorized `site_url` with `sites.list`/`sites.get`. Record inclusive Pacific-calendar dates, `search_type`, and the URL/query and searcher scope before querying. Prefer finalized windows ending at least three Pacific days before today.
-2. Choose the smallest read-only workflow that answers the question. Use `gsc-quick-win-review` or `insights.quick_wins` for high-impression query/page rows in an opportunity average-position range; CTR is context unless the caller explicitly supplies the optional fractional `max_ctr` threshold. Use `gsc-query-overlap-review` or `insights.cannibalization` for observed query/page overlap, and `gsc-content-decay-review` or `insights.content_decay` for evidence-ranked page declines across matched historical windows. Use `analytics.compare` for custom date windows, preserving scope. An additional aggregate `analytics.query` is useful only when the question needs an aggregate baseline.
+2. Choose the smallest read-only workflow that answers the question. Use `gsc-quick-win-review` or `insights.quick_wins` for high-impression query/page rows in an opportunity average-position range; CTR is context unless the caller explicitly supplies the optional fractional `max_ctr` threshold. Use `gsc-query-overlap-review` or `insights.cannibalization` for observed query/page overlap, and `gsc-content-decay-review` or `insights.content_decay` for evidence-ranked page declines across matched historical windows. For rich-result visibility, use the separate Search appearance workflow below. Use `analytics.compare` for custom date windows, preserving scope. An additional aggregate `analytics.query` is useful only when the question needs an aggregate baseline.
 3. Check `preliminary_data_possible` in every response, even if `data_state: "final"` was requested. If true, label returned observations provisional, withhold candidate prioritization and action recommendations, and stop before optional follow-up reads. Recheck the same scope after finalization. Keep independently finalized observations separate from provisional follow-up evidence.
    For a page-focused quick-win review, request `include_page_summary: true` in the initial `insights.quick_wins` call. After the finality check, use its ranked exact-page groups to choose a page for further review; grouped clicks and impressions are only sums over qualifying observed rows, not true page totals or predicted gains. Check both source coverage and summary truncation before interpreting the ranking.
-4. If one observed candidate warrants more investigation, choose either `insights.page_queries` (one exact page) or `insights.query_pages` (one exact query), preserving dates, surface and compatible filters. An exact query must not become a topic substring; an exact page must not become a section substring. Skip redundant drilldown when both are exact. If a helper cannot express the original scope, stop rather than silently broaden it.
+4. If one observed candidate warrants more investigation, choose either `insights.page_queries` (one exact page) or `insights.query_pages` (one exact query), preserving dates, surface and compatible filters. For Search appearance, use the dedicated `analytics.query` drilldown below instead, because it retains the appearance filter. An exact query must not become a topic substring; an exact page must not become a section substring. Skip redundant drilldown when both are exact. If a helper cannot express the original scope, stop rather than silently broaden it.
 5. Continue a bounded result page only when it would change the decision and normal read quotas allow it. Stop on revoked access, exhausted quota, or insufficient comparable evidence. Do not call Search Console write tools or change site content as part of this discovery workflow.
 
 ## Preserve the original scope
@@ -71,6 +71,37 @@ Check `preliminary_data_possible` before prioritizing candidates; if true, repor
 Retrieve `gsc-content-decay-review` with the exact authorized `site_url`, optional inclusive Pacific `end_date`, and `compare_days` as integer text (for example `"28"`). It prepares one `insights.content_decay` call with two equal-length contiguous periods, an explicit end date and at most ten returned assessments. Use the same exact page or URL section, exact query or query topic, surface and singular or combined searcher filters throughout. For a smaller shortlist, supply `classification_filter: "likely_decay"` and optionally `min_click_loss: "20"`; these are local result filters, not changes to Google-side traffic coverage. Direct tool clients use numeric `compare_days` and `min_click_loss` instead of prompt strings.
 
 Check provider finality first. When finalized, report overlap counts, gross observed gains/losses and supported candidate metrics separately from property-wide totals. Use `observed_decay_by_classification`, when present, for the observed page count and click loss in each evidence group before local filters or pagination; do not sum it across pages or rank weak/improving-visibility groups as confirmed decay. Do not infer decay for pages missing from either period. Continue a result page only if it can change a decision, retaining the anchored date, all filters and normal quotas. For visual-search page-only analysis use `webMultimodal` without query filters or invented average position.
+
+### Search appearance and rich-result visibility
+
+Use `gsc-search-appearance-review` if the client exposes MCP prompts. Supply the authorized property, inclusive Pacific `end_date`, search surface (`web`, `image`, `video` or Search News-tab `news`), and any exact-page/section, exact-query/topic and singular or plural searcher filters. List arguments to the prompt are strings, not arrays. Otherwise, make the equivalent direct read-only comparison with `analytics.query`.
+
+Select two adjacent, equal seven-day Pacific windows ending at least three Pacific days before today, and verify exact-property read access first. Example for the latest window (illustrative dates, property and URL; replace with the user's authorized scope):
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date": "2026-10-08",
+  "end_date": "2026-10-14",
+  "search_type": "web",
+  "data_state": "final",
+  "dimensions": ["searchAppearance"],
+  "aggregation_type": "auto",
+  "row_limit": 100,
+  "start_row": 0,
+  "dimension_filter_groups": [{
+    "groupType": "and",
+    "filters": [{"dimension": "page", "operator": "equals", "expression": "https://example.com/de/Guide/"}, {"dimension": "query", "operator": "contains", "expression": "technical SEO"}],
+    "filterLists": [{"dimension": "country", "expressions": ["DEU", "AUT"]}, {"dimension": "device", "expressions": ["MOBILE", "DESKTOP"]}]
+  }]
+}
+```
+
+For the preceding window, change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07` in this example. Use `searchAppearance` as the only grouping dimension; never guess an appearance identifier. Omit unused filters, keep exact equality case-sensitive, and use identical Google-side filters for both windows. Without selectors, omit `dimension_filter_groups`. Neither the prompt nor this workflow requires a write tool.
+
+Check `preliminary_data_possible` after each read; if true, report only observed period metrics and stop before further reads or movement conclusions. Compare only exact provider-returned appearance types observed in both finalized windows. If nonempty responses report conflicting concrete `response_aggregation_type` values, do not compare them; missing aggregation metadata is unknown. Check `has_more`, `truncated` and `byte_limit_reached` and label coverage as bounded. Report clicks, impressions, CTR and available average position for matched types; show at most three one-window-only types per period separately, without treating missing counterparts as zero, gains or losses. Appearance categories may overlap: never sum them into property totals or infer structured-data validity, indexability or ranking causality.
+
+Only if an observed type warrants further investigation and quota remains, make at most one additional `analytics.query` in one of the selected windows. Keep all original filters and add `searchAppearance` `equals` with that exact returned type to the AND group. Group by `page` (or `query` when the original scope already selects one exact page), not by `searchAppearance` again. Use `aggregation_type: "auto"`, `data_state: "final"`, `start_row: 0` and `row_limit: 100`. Skip this drilldown if the original scope already selects both an exact page and exact query. Preserve finality and sample-coverage checks on the drilldown; no further reads or write operations are authorized. Do not equate reported appearance movement with a confirmed rich-result or schema change.
 
 ## Evidence rules
 

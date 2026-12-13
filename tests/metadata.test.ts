@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WRITE_TOOL_NAMES } from '../src/access-mode';
 import { createQuickWinsInputSchema } from '../src/quick-wins-schema';
+import { assertSearchAnalyticsQueryCompatible } from '../src/google';
 import { planIncidentTimeline } from '../src/incident-timeline';
 import { assertShiftWindows, shiftRequestBudget } from '../src/query-page-shift';
 
@@ -254,6 +255,56 @@ test('search opportunity skill exposes exact landing-page overlap without discar
   assert.match(section, /`pages_truncated`/);
   assert.match(section, /`insights\.query_pages`[\s\S]*omit `focus_page_url`[\s\S]*retain competing URLs/);
   assert.match(source, /Use `focus_page_url` instead of `page_contains` for one exact qualifying landing page/);
+});
+
+test('search opportunity skill exposes bounded, matched Search appearance discovery and drilldown', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const section = source.split('### Search appearance and rich-result visibility')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a Search appearance workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'direct-tool clients need copyable discovery arguments');
+  const args = JSON.parse(example[1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14', search_type: 'web',
+    data_state: 'final', dimensions: ['searchAppearance'], aggregation_type: 'auto',
+    row_limit: 100, start_row: 0,
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/Guide/' },
+        { dimension: 'query', operator: 'contains', expression: 'technical SEO' },
+      ],
+      filterLists: [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ],
+    }],
+  });
+  const request = {
+    startDate: args.start_date, endDate: args.end_date, type: args.search_type,
+    dataState: args.data_state, dimensions: args.dimensions, aggregationType: args.aggregation_type,
+    rowLimit: args.row_limit, startRow: args.start_row, dimensionFilterGroups: args.dimension_filter_groups,
+  };
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible(request));
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({ ...request, startDate: '2026-10-01', endDate: '2026-10-07' }));
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({
+    ...request, dimensions: ['query'], dimensionFilterGroups: [{
+      ...request.dimensionFilterGroups[0], filters: [
+        ...request.dimensionFilterGroups[0].filters,
+        { dimension: 'searchAppearance', operator: 'equals', expression: 'observed-type' },
+      ],
+    }],
+  }));
+  assert.match(section, /gsc-search-appearance-review/);
+  assert.match(section, /change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`/);
+  assert.match(section, /`preliminary_data_possible` after each read[\s\S]*stop before further reads or movement conclusions/);
+  assert.match(section, /conflicting concrete `response_aggregation_type` values, do not compare/);
+  assert.match(section, /missing counterparts as zero, gains or losses/);
+  assert.match(section, /never sum them into property totals/);
+  assert.match(section, /at most one additional `analytics.query`[\s\S]*Keep all original filters/);
+  assert.match(section, /Skip this drilldown if the original scope already selects both an exact page and exact query/);
+  assert.match(section, /no further reads or write operations are authorized/);
 });
 
 test('bundled visibility incident skill provides a scoped, quota-bounded timeline example', () => {
