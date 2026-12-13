@@ -2210,6 +2210,7 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('sitemaps.list');
       expect(guidance).toContain('sitemaps.get');
       expect(guidance).toContain('review_filter=needs_review');
+      expect(guidance).toContain('sort_order=review_priority');
       expect(guidance).toContain('do not sum the repeated health_summary');
       expect(guidance).toContain('result_page.next_start_row');
       expect(guidance).toContain('lastDownloaded');
@@ -3815,6 +3816,7 @@ describe('Worker orchestration', () => {
         handler: (args: Record<string, unknown>) => Promise<{
           structuredContent: {
             review_filter: string;
+            sort_order: string;
             sitemaps: Array<{ path: string }>;
             health_summary: Record<string, unknown>;
             result_page: { total_count: number; next_start_row?: number };
@@ -3858,10 +3860,28 @@ describe('Worker orchestration', () => {
       }
       const all = (await handler(args)).structuredContent;
       expect(all.review_filter).toBe('all');
+      expect(all.sort_order).toBe('path');
       expect(all.result_page.total_count).toBe(5);
       expect(all.sitemaps.map(row => row.path)).toEqual(['a', 'b', 'c', 'd', 'z'].map(path => `https://example.com/${path}.xml`));
       expect(all.health_summary).toEqual(first.health_summary);
-      expect(fetchMock).toHaveBeenCalledTimes(7);
+      // Move the highest-priority issues behind lower-priority paths.
+      sitemap[3].path = 'https://example.com/y.xml';
+      sitemap.push(
+        { path: 'https://example.com/x.xml', errors: '1', warnings: '0', isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/e.xml', errors: '0', warnings: '0', isPending: true, lastDownloaded: downloaded },
+      );
+      const priorityArgs = { ...args, review_filter: 'needs_review', sort_order: 'review_priority', limit: 2 };
+      const priority = (await handler(priorityArgs)).structuredContent;
+      expect(priority.sort_order).toBe('review_priority');
+      expect(priority.sitemaps.map(row => row.path)).toEqual(['x', 'y'].map(path => `https://example.com/${path}.xml`));
+      expect(priority.result_page).toMatchObject({ total_count: 5, next_start_row: 2 });
+      const priorityNext = (await handler({ ...priorityArgs, start_row: 2, limit: 3 })).structuredContent;
+      expect(priorityNext.sitemaps.map(row => row.path)).toEqual(['c', 'e', 'd'].map(path => `https://example.com/${path}.xml`));
+      expect(priorityNext.health_summary).toEqual(priority.health_summary);
+      const pathOrdered = (await handler({ ...args, review_filter: 'needs_review', limit: 2 })).structuredContent;
+      expect(pathOrdered.sitemaps.map(row => row.path)).toEqual(['c', 'd'].map(path => `https://example.com/${path}.xml`));
+      expect(pathOrdered.health_summary).toEqual(priority.health_summary);
+      expect(fetchMock).toHaveBeenCalledTimes(10);
     } finally {
       globalThis.fetch = originalFetch;
     }
