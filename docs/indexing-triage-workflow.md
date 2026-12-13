@@ -60,6 +60,8 @@ Use `index_status_counts` only for successful inspections. A failed URL is not a
 
 ## 3. Choose one useful next check
 
+When `canonical_comparison` is present, map its `matching_positions`, `differing_positions` and `unavailable_positions` to the same 1-based ordered results. These lists compare exact valid HTTP(S) Google-selected and user-declared canonical strings from successful inspections, not failed requests. Invalid or missing pairs are unavailable; an absent summary may reflect the output budget. A differing pair is a signal to review canonical evidence, not proof of distinct resources, an incorrect live directive or the cause of non-indexing. The compact comparison can be available even when raw canonical values are omitted; do not invent those values or automatically repeat the inspection.
+
 | Evidence | Next check (hypothesis, not a confirmed cause) |
 | --- | --- |
 | Repeated `Crawled - currently not indexed` label | Check a representative affected live page and a comparable indexed page, if authorized. Compare current HTTP response, robots/noindex, canonical and content; do not infer a Google penalty. |

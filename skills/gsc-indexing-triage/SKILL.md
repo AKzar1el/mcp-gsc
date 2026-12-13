@@ -19,6 +19,7 @@ Use this skill when the user asks whether a URL is indexed, why indexing looks w
 
 ## Safety and provider-truth rules
 
+- For batch `canonical_comparison`, map `matching_positions`, `differing_positions` and `unavailable_positions` to the 1-based ordered successful inspection evidence (failed rows are excluded). Compare exact valid HTTP(S) canonical strings, not resource identity. Missing or invalid pairs and absent summaries are unknown; differing strings may justify a separate live canonical check, not a confirmed cause. Raw values may be omitted for size; never reconstruct them.
 - Never present `indexing.request` as a general webpage-submission or faster-indexing tool.
 - Never present `indexing.remove` as a general Search Console removal tool; Google's same narrow Indexing API content scope still applies.
 - A successful Indexing API notification means Google received the request; it does not guarantee crawling, indexing, or removal.
