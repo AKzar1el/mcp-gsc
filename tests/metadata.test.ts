@@ -103,6 +103,16 @@ const cursorSkills = [
       'Never remove a filter', 'Never call Search Console write tools', 'not a page language',
     ],
   },
+  {
+    path: 'skills/gsc-property-readiness/SKILL.md',
+    name: 'gsc-property-readiness',
+    requiredTerms: [
+      'server.capabilities', 'sites.get', 'sites.list', 'auth_status_basis',
+      'provider_auth_live_verified', 'verification_state', 'mcp_site_url_accepted',
+      'siteUnverifiedUser', 'at most three pages', 'next_start_row',
+      'Never call Search Console write tools', 'Do not silently select a property',
+    ],
+  },
 ] as const;
 
 test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
@@ -128,7 +138,7 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
 
   assert.match(
     readmeSource,
-    /Cursor plugin[\s\S]*four bundled Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident/i,
+    /Cursor plugin[\s\S]*five bundled Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident[\s\S]*gsc-property-readiness/i,
     'README must make the bundled Cursor workflow skills discoverable',
   );
   assert.match(
@@ -136,6 +146,20 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
     /Add to Cursor[\s\S]*installs the MCP connection only/i,
     'README must not imply that the MCP deeplink installs the full Cursor plugin skills',
   );
+});
+test('property readiness skill provides exact-property and bounded-discovery routes', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-property-readiness/SKILL.md'), 'utf8');
+  const examples = [...source.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((match) => JSON.parse(match[1]));
+  assert.deepEqual(examples, [
+    { site_url: 'https://example.com/de/' },
+    { start_row: 0, limit: 100 },
+  ]);
+  assert.ok(indexSource.includes("'gsc-property-readiness-review'"));
+  assert.match(source, /Do not call `sites.list` when the exact identifier is known/);
+  assert.match(source, /not proof of live Google access/);
+  assert.match(source, /stop before any analysis/);
+  assert.match(source, /Do not request or display OAuth tokens/);
+  assert.match(source, /--check-config/);
 });
 test('weekly review skill maps exact and plural digest scope into the analytics filter contract', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
@@ -302,7 +326,7 @@ test('Gemini CLI extension bundles the verified MCP endpoint and workflow skills
   );
   assert.match(
     readmeSource,
-    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*same four Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident/i,
+    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*same five Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident[\s\S]*gsc-property-readiness/i,
     'README must document Gemini extension installation plus bundled workflow skills',
   );
   assert.match(
@@ -326,7 +350,7 @@ test('GitHub Copilot plugin bundles the existing MCP config and workflow skills'
   );
   assert.match(
     readmeSource,
-    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same four Agent Skills[\s\S]*local loopback MCP configuration/i,
+    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same five Agent Skills[\s\S]*local loopback MCP configuration/i,
     'README must document marketplace and direct Copilot install paths plus bundled components',
   );
   assert.match(

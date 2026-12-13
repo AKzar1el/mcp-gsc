@@ -72,7 +72,7 @@ The button adds only the local Streamable HTTP connection; it does **not** start
 
 [![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=gsc&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjgwODAvbWNwIn0%3D)
 
-When this repository is installed as a Cursor plugin, Cursor also auto-discovers four bundled Agent Skills that compose the MCP tools into evidence-safe workflows: `gsc-weekly-review`, `gsc-indexing-triage`, `gsc-search-opportunities`, and `gsc-visibility-incident` (bounded read-only traffic-drop investigations). The **Add to Cursor** button above installs the MCP connection only; the bundled skills are part of the repository's Cursor plugin package.
+When this repository is installed as a Cursor plugin, Cursor also auto-discovers five bundled Agent Skills that compose the MCP tools into evidence-safe workflows: `gsc-weekly-review`, `gsc-indexing-triage`, `gsc-search-opportunities`, `gsc-visibility-incident` (bounded read-only traffic-drop investigations), and `gsc-property-readiness` (first-use connection and exact-property access checks, including clients without MCP prompt support). The **Add to Cursor** button above installs the MCP connection only; the bundled skills are part of the repository's Cursor plugin package.
 
 The button and plugin MCP configuration above are for Cursor running on the same machine as the npm launcher. **Cursor Cloud Agents run in isolated cloud VMs, so they cannot reach `127.0.0.1` on your computer.** For Cloud Agents, deploy your own externally reachable HTTPS Worker and add its `/mcp` URL from the MCP controls at [cursor.com/agents](https://cursor.com/agents); Cursor supports HTTP MCP servers and OAuth there. Do not reuse the loopback URL for a Cloud Agent.
 
@@ -83,7 +83,7 @@ copilot plugin marketplace add AKzar1el/mcp-gsc
 copilot plugin install mcp-gsc@digestseo
 ```
 
-The marketplace path makes the plugin discoverable and updateable through Copilot's marketplace workflow. Direct repository install also remains supported with `copilot plugin install AKzar1el/mcp-gsc`. The Copilot plugin bundles the same four Agent Skills plus the local loopback MCP configuration. Start the npm launcher before using the plugin's MCP server; the plugin does not start or deploy mcp-gsc for you.
+The marketplace path makes the plugin discoverable and updateable through Copilot's marketplace workflow. Direct repository install also remains supported with `copilot plugin install AKzar1el/mcp-gsc`. The Copilot plugin bundles the same five Agent Skills plus the local loopback MCP configuration. Start the npm launcher before using the plugin's MCP server; the plugin does not start or deploy mcp-gsc for you.
 
 **Gemini CLI**
 
@@ -91,7 +91,7 @@ The marketplace path makes the plugin discoverable and updateable through Copilo
 gemini extensions install https://github.com/AKzar1el/mcp-gsc
 ```
 
-The Gemini CLI extension bundles the verified local loopback MCP configuration plus the same four Agent Skills: `gsc-weekly-review`, `gsc-indexing-triage`, `gsc-search-opportunities`, and `gsc-visibility-incident`. Start the npm launcher before using the extension; the extension does not start or deploy mcp-gsc for you.
+The Gemini CLI extension bundles the verified local loopback MCP configuration plus the same five Agent Skills: `gsc-weekly-review`, `gsc-indexing-triage`, `gsc-search-opportunities`, `gsc-visibility-incident`, and `gsc-property-readiness`. Start the npm launcher before using the extension; the extension does not start or deploy mcp-gsc for you.
 
 **Kiro**
 
