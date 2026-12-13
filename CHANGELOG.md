@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Bundle a read-only property-readiness Agent Skill for plugin clients, combining configuration preflight guidance, exact-property verification or bounded discovery, and explicit credential/permission stop conditions without new tools or OAuth scopes.
 - Summarize exact Google-selected versus user-declared canonical URL agreement across successful batch inspections with ordered matching, differing and unavailable positions, even when raw details are omitted; no extra Google reads or live-page conclusions.
 - Bundle a read-only visibility incident Agent Skill for plugin clients, with matched finalized dates, exact scope, a direct timeline example and at most one quota-bounded evidence-gated comparison. No new tools or OAuth permissions.
 - Add opt-in country or device movement to guided visibility incident reviews, preserving the original matched incident windows and other scope filters in a two-read conditional comparison after finalized timeline evidence.
