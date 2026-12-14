@@ -1483,7 +1483,11 @@ test('weekly digest country scope is discoverable and documented as ISO alpha-3'
   const digestReadmeRow = readmeSource.split('**`reports.weekly_digest`**')[1]?.split('\n')[0] ?? '';
   assert.match(catalog, /country/);
   assert.match(registration, /country:\s*z\.string/);
-  assert.match(indexSource, /const markdown = await generateWeeklyDigest\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*include_page_movers,\s*\);/);
+  assert.match(indexSource, /const payload = await generateWeeklyDigestReport\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*include_page_movers,\s*\);/);
+  const outputSchema = indexSource.split('const WEEKLY_DIGEST_OUTPUT_SCHEMA =')[1]?.split('function toolResponse')[0] ?? '';
+  assert.match(outputSchema, /scope:\s*z\.object/);
+  assert.match(outputSchema, /dimension_filter_groups:\s*z\.array\(SEARCH_ANALYTICS_FILTER_GROUP_SCHEMA\)/);
+  assert.match(guide, /comparison_status.*finalized_comparison/);
   assert.match(registration, /countries:\s*z\.array/);
   assert.match(registration, /devices:\s*z\.array/);
   assert.match(readmeSource, /weekly reports, `reports\.weekly_digest` also accepts `countries`/);
