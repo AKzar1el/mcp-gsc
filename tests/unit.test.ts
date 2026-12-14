@@ -343,12 +343,26 @@ test('opt-in weekly page movement compares only exact unique returned pages with
     if (scenario === 'disjoint') {
       assert.match(movement, /0 exact pages observed in both/);
       assert.match(movement, /No comparable exact page rows were returned/);
+      assert.match(movement, /Current week only \(4 exact pages\)/);
+      assert.match(movement, /Previous week only \(1 exact page\)/);
+      assert.match(movement, /de\/gain[^\n]*2 clicks; 200 impressions/);
+      assert.match(movement, /de\/old-only[^\n]*40 clicks; 100 impressions/);
+      assert.doesNotMatch(movement, /de\/loss/);
       continue;
     }
     assert.match(movement, /2 exact pages observed in both/);
     assert.match(movement, /de\/loss[^\n]*20.*5.*-15 clicks/);
     assert.match(movement, /de\/gain[^\n]*20.*200.*\+180 impressions/);
-    assert.doesNotMatch(movement, /old-only|new-only|Different|different/);
+    const [matchedMovement, oneSided] = movement.split('### Pages observed in only one weekly sample');
+    assert.doesNotMatch(matchedMovement, /old-only|new-only|Different|different/);
+    assert.ok(oneSided);
+    assert.match(oneSided, /Current week only \(2 exact pages\)/);
+    assert.match(oneSided, /Previous week only \(2 exact pages\)/);
+    assert.match(oneSided, /de\/new-only[^\n]*30 clicks; 100 impressions/);
+    assert.match(oneSided, /de\/old-only[^\n]*40 clicks; 100 impressions/);
+    assert.match(oneSided, /de\/Different/);
+    assert.match(oneSided, /de\/different/);
+    assert.doesNotMatch(oneSided, /->|de\/gain|de\/loss/);
     assert.match(movement, /Missing rows are not measured zero/);
   }
 });

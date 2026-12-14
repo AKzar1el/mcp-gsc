@@ -583,7 +583,24 @@ function renderObservedPageMovement(current: SearchAnalyticsResponse, previous: 
       impressions: later[0].impressions - earlier[0].impressions }];
   });
   lines.push(`> ${matched.length} exact pages observed in both up-to-10-row weekly samples with unique nonblank keys (${currentGroups.size} distinct identified pages this week; ${previousGroups.size} last week). Blank or ambiguous duplicate keys are excluded from comparisons. Missing rows are not measured zero; samples are not exhaustive or causal evidence.`, '');
-  if (!matched.length) return [...lines, 'No comparable exact page rows were returned.', ''];
+  const onlyIn = (observed: Map<string, PageRow[]>, other: Map<string, PageRow[]>) =>
+    [...observed.entries()].flatMap(([page, rows]) => rows.length === 1 && !other.has(page) ? rows : [])
+      .sort((a, b) => b.impressions - a.impressions || (a.page < b.page ? -1 : a.page > b.page ? 1 : 0));
+  const currentOnly = onlyIn(currentGroups, previousGroups);
+  const previousOnly = onlyIn(previousGroups, currentGroups);
+  const oneSidedLines: string[] = [];
+  if (currentOnly.length || previousOnly.length) {
+    oneSidedLines.push('### Pages observed in only one weekly sample', '',
+      'These are follow-up candidates, not new or lost traffic. The other period did not return these exact URLs in its bounded sample; their other-period metrics are unknown.', '');
+    for (const [label, rows] of [['Current week only', currentOnly], ['Previous week only', previousOnly]] as const) {
+      oneSidedLines.push(`**${label} (${rows.length} exact ${rows.length === 1 ? 'page' : 'pages'})** - up to three examples ranked by observed impressions:`, '');
+      for (const row of rows.slice(0, 3)) {
+        oneSidedLines.push(`- ${topPageMarkdown(row.page, row.page)}: ${formatNumber(row.clicks)} clicks; ${formatNumber(row.impressions)} impressions.`);
+      }
+      oneSidedLines.push('');
+    }
+  }
+  if (!matched.length) return [...lines, 'No comparable exact page rows were returned.', '', ...oneSidedLines];
 
   // Keep the largest losses and gains for each metric, without repeating a page.
   const selected = new Map<string, typeof matched[number]>();
@@ -595,13 +612,13 @@ function renderObservedPageMovement(current: SearchAnalyticsResponse, previous: 
       for (const row of ranked) selected.set(row.page, row);
     }
   }
-  if (!selected.size) return [...lines, 'No click or impression change was observed among the comparable pages.', ''];
+  if (!selected.size) return [...lines, 'No click or impression change was observed among the comparable pages.', '', ...oneSidedLines];
   const signed = (value: number) => `${value > 0 ? '+' : ''}${formatNumber(value)}`;
   lines.push('Up to two largest observed losses and gains by clicks and impressions, deduplicated (previous week -> current week):');
   for (const row of selected.values()) {
     lines.push(`- ${topPageMarkdown(row.page, row.page)}: ${formatNumber(row.earlier.clicks)} -> ${formatNumber(row.later.clicks)} (${signed(row.clicks)} clicks); ${formatNumber(row.earlier.impressions)} -> ${formatNumber(row.later.impressions)} (${signed(row.impressions)} impressions).`);
   }
-  return [...lines, ''];
+  return [...lines, '', ...oneSidedLines];
 }
 
 function computeMovers(current: QueryRow[], prev: QueryRow[]): Movers {

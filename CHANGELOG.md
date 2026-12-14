@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Expose counts and up to three impression-ranked exact landing pages observed in only one finalized weekly page sample when `include_page_movers` is enabled. Keep follow-up candidates separate from matched movement, preserve unknown other-period metrics and existing quota/finality boundaries, and use no additional Google requests.
 - Expose a read-only native branded versus non-branded comparison in the bundled weekly-review Agent Skill, with a copyable matched-window request for clients without MCP prompts, explicit eligibility and finality boundaries, and no new API calls or OAuth scopes.
 - Support exact provider-returned `searchAppearance` categories in `analytics.compare` on Web, Image, Video and Search News-tab, with matched-scope reads and explicit warnings that overlapping appearance-category sums are not unique traffic; no additional OAuth scopes or read budget.
 - Support Google-native `brandedClassification` grouping in `analytics.compare` for eligible properties and supported Search surfaces, comparing only returned categories across two identically scoped periods; no additional quota or OAuth scopes.
