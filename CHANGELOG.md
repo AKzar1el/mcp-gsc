@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Group observed batch URL Inspection robots.txt and meta-tag/HTTP-header noindex evidence by original result positions, separately from indexed verdicts and unknown states, with no extra Google reads.
 - Expose the exact observed daily impressions supporting each incident timeline change-point candidate, with explicit window-start versus actual-onset guidance and unchanged Google read quotas.
 - Expose structured weekly aggregate metrics and signed finalized week-over-week changes alongside Markdown; preserve missing rows, zero-impression CTR and unavailable average position as null, with no additional Google requests.
 - Return structured weekly-digest scope metadata alongside the existing Markdown: exact property, search surface, requested data state, queried dates, reusable Google-side filters and comparison status. Preserve existing request budgets and withhold unsupported comparisons.

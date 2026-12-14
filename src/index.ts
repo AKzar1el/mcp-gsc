@@ -505,6 +505,19 @@ const INSPECTION_BATCH_OUTPUT_SCHEMA = {
     differing_positions: z.array(z.number().int().positive()),
     unavailable_positions: z.array(z.number().int().positive()),
   }).optional().describe('Exact string comparison of valid HTTP(S) Google-selected and user-declared canonical URLs among successful inspections only. Positions are 1-based in results; missing or invalid pairs are unavailable, and failed inspections are excluded. Differences are observed indexed-version evidence, not proof of distinct resources, live canonical directives, or causes. May be absent due to the output budget.'),
+  directive_evidence: z.object({
+    robots_txt: z.object({
+      allowed_positions: z.array(z.number().int().positive()),
+      disallowed_positions: z.array(z.number().int().positive()),
+      unavailable_positions: z.array(z.number().int().positive()),
+    }),
+    indexing: z.object({
+      allowed_positions: z.array(z.number().int().positive()),
+      meta_tag_blocked_positions: z.array(z.number().int().positive()),
+      http_header_blocked_positions: z.array(z.number().int().positive()),
+      unavailable_positions: z.array(z.number().int().positive()),
+    }),
+  }).optional().describe('Independent robots.txt and indexing-directive evidence from successful inspections, using 1-based ordered result positions. Missing, unspecified, reserved or unrecognized values are unavailable. These are Google indexed-version observations, not live checks or proof of indexing. May be absent due to the output budget.'),
   raw_results_omitted_count: z.number().int().nonnegative().describe(
     'Number of successful URL inspections whose raw Google detail was omitted to keep this batch bounded.',
   ),
@@ -1214,6 +1227,10 @@ function boundInspectionBatchPayload(entries: InspectionBatchEntry[], includeCov
     differing_positions: number[];
     unavailable_positions: number[];
   } | undefined;
+  let directiveEvidence: {
+    robots_txt: { allowed_positions: number[]; disallowed_positions: number[]; unavailable_positions: number[] };
+    indexing: { allowed_positions: number[]; meta_tag_blocked_positions: number[]; http_header_blocked_positions: number[]; unavailable_positions: number[] };
+  } | undefined;
   const makePayload = () => ({
     requested_count: entries.length,
     succeeded_count: entries.filter((entry) => entry.inspection_result !== undefined).length,
@@ -1221,6 +1238,7 @@ function boundInspectionBatchPayload(entries: InspectionBatchEntry[], includeCov
     index_status_counts: indexStatusCounts,
     ...(coverageGroups !== undefined ? { not_indexed_coverage_groups: coverageGroups } : {}),
     ...(canonicalComparison !== undefined ? { canonical_comparison: canonicalComparison } : {}),
+    ...(directiveEvidence !== undefined ? { directive_evidence: directiveEvidence } : {}),
     raw_results_omitted_count: compact.filter((entry) => entry.inspection_result_omitted).length,
     note: URL_INSPECTION_SCOPE_NOTE,
     results: compact,
@@ -1269,6 +1287,29 @@ function boundInspectionBatchPayload(entries: InspectionBatchEntry[], includeCov
       }
     }
     if (encodedBytes(makePayload()) > byteBudget) canonicalComparison = undefined;
+
+    // Keep directive evidence independent of the high-level indexing verdict.
+    // Reserved or future provider enum values must not become inferred blocks.
+    directiveEvidence = {
+      robots_txt: { allowed_positions: [], disallowed_positions: [], unavailable_positions: [] },
+      indexing: { allowed_positions: [], meta_tag_blocked_positions: [], http_header_blocked_positions: [], unavailable_positions: [] },
+    };
+    for (const [index, entry] of entries.entries()) {
+      if (entry.inspection_result === undefined) continue;
+      const position = index + 1;
+      switch (entry.index_status_summary?.robots_txt_state) {
+        case 'ALLOWED': directiveEvidence.robots_txt.allowed_positions.push(position); break;
+        case 'DISALLOWED': directiveEvidence.robots_txt.disallowed_positions.push(position); break;
+        default: directiveEvidence.robots_txt.unavailable_positions.push(position); break;
+      }
+      switch (entry.index_status_summary?.indexing_state) {
+        case 'INDEXING_ALLOWED': directiveEvidence.indexing.allowed_positions.push(position); break;
+        case 'BLOCKED_BY_META_TAG': directiveEvidence.indexing.meta_tag_blocked_positions.push(position); break;
+        case 'BLOCKED_BY_HTTP_HEADER': directiveEvidence.indexing.http_header_blocked_positions.push(position); break;
+        default: directiveEvidence.indexing.unavailable_positions.push(position); break;
+      }
+    }
+    if (encodedBytes(makePayload()) > byteBudget) directiveEvidence = undefined;
   }
 
   // Restore raw Google data where the entire batch still fits. Earlier large
@@ -3029,6 +3070,7 @@ class GscMcpRuntime {
                 '4. Present one ordered row per requested URL. Report index_status_summary as indexed, not_indexed or unknown only for successful inspections. Report each error, omitted inspection result or missing field as unavailable/unknown evidence, never as not_indexed. index_status_counts summarizes successful inspections only; show failures separately, not as a property-wide index coverage percentage.',
                 '5. Use not_indexed_coverage_groups when present to prioritize repeated exact Google coverage-state labels among successful not_indexed results; its 1-based positions refer to the ordered results. Keep unavailable_positions and omitted_positions separate, and never treat a missing summary as zero affected URLs. Review provider-returned coverageState, verdict, crawl/fetch state and Google-selected versus user-declared canonical only when present. Labels are indexed-version evidence, not confirmed live-page root causes. A missing Search Analytics row or sitemap record is not evidence of deindexing; distinguish observed results from current-page HTTP/robots/noindex hypotheses requiring separate live checks.',
                 'When canonical_comparison is present, map differing_positions, matching_positions and unavailable_positions to the same 1-based ordered results. These compare exact valid provider-returned canonical URL strings for successful inspections only; failed inspections are excluded. Differences warrant a possible separate canonical review, not a finding of distinct resources, live canonical directives or a confirmed cause. Missing summary or unavailable pairs are not matches; raw canonical values may have been omitted for size.',
+                'When directive_evidence is present, use its independent robots_txt and indexing position groups to prioritize a representative live robots.txt, meta noindex or X-Robots-Tag check if authorized. Unknown and reserved states remain unavailable, failed inspections are excluded, and allowed observations do not prove indexing or current live eligibility. Missing summary is not evidence that no blocks exist.',
                 'Never call indexing.request, indexing.remove, sitemap writes, or any mutation. Do not submit URLs to Google; this review cannot guarantee indexing or reindexing.',
                 'Report the exact property, per-URL evidence and unknown/errors, the minimum initial budget units requested (one per URL), and one prioritized safe next check. The batch response does not expose precise retry-unit consumption; do not invent a remaining quota balance or exact consumed total. Stop if access or quota is exhausted.',
               ].join('\n'),

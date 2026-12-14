@@ -55,6 +55,7 @@ An optional exact query uses `equals` (case-sensitive) or a query topic uses `co
 ## Safety and provider-truth rules
 
 - For batch `canonical_comparison`, map `matching_positions`, `differing_positions` and `unavailable_positions` to the 1-based ordered successful inspection evidence (failed rows are excluded). Compare exact valid HTTP(S) canonical strings, not resource identity. Missing or invalid pairs and absent summaries are unknown; differing strings may justify a separate live canonical check, not a confirmed cause. Raw values may be omitted for size; never reconstruct them.
+- For batch `directive_evidence`, map the independent `robots_txt` and `indexing` position groups to ordered successful inspections. Report crawl disallowance separately from meta-tag or HTTP-header noindex evidence; unavailable or reserved states are unknown, and an absent summary is not proof of no blocks. Allowed observations do not establish current live eligibility or indexing. Choose a representative live check only if separately authorized; do not make more Google requests solely to reconstruct the summary.
 - Never present `indexing.request` as a general webpage-submission or faster-indexing tool.
 - Never present `indexing.remove` as a general Search Console removal tool; Google's same narrow Indexing API content scope still applies.
 - A successful Indexing API notification means Google received the request; it does not guarantee crawling, indexing, or removal.

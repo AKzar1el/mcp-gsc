@@ -2098,6 +2098,8 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('index_status_counts');
       expect(guidance).toContain('not_indexed_coverage_groups');
       expect(guidance).toContain('canonical_comparison');
+      expect(guidance).toContain('directive_evidence');
+      expect(guidance).toContain('X-Robots-Tag');
       expect(guidance).toContain('differing_positions');
       expect(guidance).toContain('not a finding of distinct resources');
       expect(guidance).toContain('never treat a missing summary as zero affected URLs');
@@ -4972,15 +4974,15 @@ describe('Worker orchestration', () => {
     const originalFetch = globalThis.fetch;
     const inspectionUrls = Array.from({ length: 10 }, (_, i) => `https://example.com/${i + 1}`);
     const statuses = [
-      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://example.com/A', userCanonical: 'https://example.com/a' },
-      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed', googleCanonical: 'https://example.com/2', userCanonical: 'https://example.com/2' },
-      { verdict: 'FAIL', coverageState: 'Crawled - currently not indexed' },
-      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://other.example/4', userCanonical: 'https://example.com/4' },
-      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'not a URL', userCanonical: 'https://example.com/5' },
-      { verdict: 'NEUTRAL', googleCanonical: '', userCanonical: 'https://example.com/6' },
-      { verdict: 'FAIL', coverageState: 'x'.repeat(1_000) },
+      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://example.com/A', userCanonical: 'https://example.com/a', robotsTxtState: 'ALLOWED', indexingState: 'BLOCKED_BY_META_TAG' },
+      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed', googleCanonical: 'https://example.com/2', userCanonical: 'https://example.com/2', robotsTxtState: 'DISALLOWED', indexingState: 'INDEXING_STATE_UNSPECIFIED' },
+      { verdict: 'FAIL', coverageState: 'Crawled - currently not indexed', indexingState: 'BLOCKED_BY_HTTP_HEADER' },
+      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://other.example/4', userCanonical: 'https://example.com/4', robotsTxtState: 'ALLOWED', indexingState: 'INDEXING_ALLOWED' },
+      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'not a URL', userCanonical: 'https://example.com/5', robotsTxtState: 'ROBOTS_TXT_STATE_UNSPECIFIED', indexingState: 'BLOCKED_BY_ROBOTS_TXT' },
+      { verdict: 'NEUTRAL', googleCanonical: '', userCanonical: 'https://example.com/6', robotsTxtState: 'FUTURE_ENUM', indexingState: 'FUTURE_ENUM' },
+      { verdict: 'FAIL', coverageState: 'x'.repeat(1_000), robotsTxtState: 'DISALLOWED', indexingState: 'BLOCKED_BY_META_TAG' },
       undefined,
-      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed', googleCanonical: 'https://example.com/9', userCanonical: 'https://example.com/9' },
+      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed', googleCanonical: 'https://example.com/9', userCanonical: 'https://example.com/9', robotsTxtState: 'ALLOWED', indexingState: 'INDEXING_ALLOWED' },
       { verdict: 'FAIL', coverageState: '   ', googleCanonical: 'ftp://example.com/10', userCanonical: 'https://example.com/10' },
     ];
     let providerCalls = 0;
@@ -5002,6 +5004,7 @@ describe('Worker orchestration', () => {
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
           not_indexed_coverage_groups: unknown;
           canonical_comparison: unknown;
+          directive_evidence: unknown;
           failed_count: number;
           results: Array<{ inspection_url: string }>;
         };
@@ -5026,6 +5029,11 @@ describe('Worker orchestration', () => {
         unavailable_positions: [3, 5, 6, 7, 10],
       });
       expect(JSON.parse(result.content[0].text).canonical_comparison).toEqual(payload.canonical_comparison);
+      expect(payload.directive_evidence).toEqual({
+        robots_txt: { allowed_positions: [1, 4, 9], disallowed_positions: [2, 7], unavailable_positions: [3, 5, 6, 10] },
+        indexing: { allowed_positions: [4, 9], meta_tag_blocked_positions: [1, 7], http_header_blocked_positions: [3], unavailable_positions: [2, 5, 6, 10] },
+      });
+      expect(JSON.parse(result.content[0].text).directive_evidence).toEqual(payload.directive_evidence);
       expect(providerCalls).toBe(10);
       expect(take).toHaveBeenCalledTimes(1);
     } finally {
@@ -5075,6 +5083,8 @@ describe('Worker orchestration', () => {
                 : 'Submitted and indexed',
               googleCanonical: 'https://example.com/canonical',
               userCanonical: inspectionUrl,
+              robotsTxtState: inspectionUrl.endsWith('/huge-a') ? 'DISALLOWED' : 'ALLOWED',
+              indexingState: inspectionUrl.endsWith('/huge-b') ? 'BLOCKED_BY_HTTP_HEADER' : 'INDEXING_ALLOWED',
             },
             richResultsResult: {
               details: inspectionUrl.endsWith('/small') ? 'normal' : 'x'.repeat(65_000),
@@ -5095,6 +5105,7 @@ describe('Worker orchestration', () => {
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
           not_indexed_coverage_groups: unknown;
           canonical_comparison: unknown;
+          directive_evidence: unknown;
           raw_results_omitted_count: number;
           results: Array<{
             inspection_url: string;
@@ -5122,6 +5133,10 @@ describe('Worker orchestration', () => {
         matching_positions: [],
         differing_positions: [1, 2, 4, 5],
         unavailable_positions: [],
+      });
+      expect(payload.directive_evidence).toEqual({
+        robots_txt: { allowed_positions: [2, 4, 5], disallowed_positions: [1], unavailable_positions: [] },
+        indexing: { allowed_positions: [1, 2, 5], meta_tag_blocked_positions: [], http_header_blocked_positions: [4], unavailable_positions: [] },
       });
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'indexed')).toHaveLength(2);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'not_indexed')).toHaveLength(1);
