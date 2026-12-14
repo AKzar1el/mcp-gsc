@@ -1,11 +1,11 @@
 ---
 name: gsc-weekly-review
-description: Review a Search Console property week over week using mcp-gsc while preserving Search Analytics data-completeness and causality boundaries.
+description: Review a Search Console property week over week, including Google-native branded versus non-branded traffic, while preserving Search Analytics data-completeness and causality boundaries.
 ---
 
 # GSC weekly review
 
-Use this skill when the user asks for a weekly Search Console review, a week-over-week SEO recap, or a concise performance summary grounded in Google Search Console data.
+Use this skill when the user asks for a weekly Search Console review, a week-over-week SEO recap, or a concise performance summary grounded in Google Search Console data. For a question specifically about branded versus non-branded traffic, use the native classification workflow below instead of the general digest.
 
 ## Workflow
 
@@ -25,6 +25,36 @@ The digest accepts convenient top-level selectors; `analytics.query` and `analyt
 ```
 
 The example is illustrative, not live property data. Keep the actual `site_url`, search surface, original dates and filters from the digest. For comparisons use the same group in both periods; the combined segment does not establish per-country or per-device attribution. Never replace exact equality with a substring or select only one member of a list.
+
+## Native branded versus non-branded weekly review
+
+Use this route only when the user asks about brand traffic. Do not run the general digest as well merely to obtain classification, or append brand analysis automatically to an ordinary weekly report. Confirm the exact authorized property with `sites.get` and check `server.capabilities` for the supported comparison dimension. Google-native classification requires an eligible top-level property with sufficient traffic; a valid property identifier or verified read permission does not establish classification eligibility.
+
+Prompt-capable clients may retrieve `gsc-brand-traffic-review` with the exact property, optional inclusive Pacific `end_date`, search surface, optional `page_url` OR `page_contains`, and comma-separated `countries` and `devices` strings. Retrieving the prompt makes no Google requests; executing its two period reads consumes the normal read quota. Otherwise, make one structured `analytics.compare` call, such as the following illustrative arguments (replace property, dates and scope with the authorized values):
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date_a": "2026-10-08",
+  "end_date_a": "2026-10-14",
+  "start_date_b": "2026-10-01",
+  "end_date_b": "2026-10-07",
+  "dimension": "brandedClassification",
+  "search_type": "web",
+  "data_state": "final",
+  "dimension_filter_groups": [{
+    "groupType": "and",
+    "filters": [{"dimension": "page", "operator": "equals", "expression": "https://example.com/de/pricing/"}],
+    "filterLists": [{"dimension": "country", "expressions": ["DEU", "AUT"]}, {"dimension": "device", "expressions": ["MOBILE", "DESKTOP"]}]
+  }]
+}
+```
+
+Select adjacent, nonoverlapping seven-day Pacific windows starting on or after 2026-02-21 and ending at least three Pacific calendar days before today. A is the recent week; B is the previous week. Use Web, Image, Video or the Search News tab (`news`), not Discover, Google News or `webMultimodal`. Keep the same property and Google-side filters for both periods: exact case-sensitive page equality or a section substring, plus the requested searcher country/device values. Omit unused filters. Never add a query filter or substitute a query regex for Google's native classification. If the original scope requires a query selector, this workflow cannot answer it; stop rather than broadening the question.
+
+The structured comparison normally starts with two Search Analytics reads; additional source pages and retries consume normal quota. Check `preliminary_data_possible` and `period_comparability` before interpreting movement. If either period is preliminary, show separate observed period metrics only, withhold movement and recommendations, and stop further reads. Check both source pagination records and `result_page`; treat coverage as bounded even if pagination is exhausted. A provider aggregation conflict or access error means no comparison is justified; do not silently substitute another property or scope.
+
+Report clicks, impressions, CTR and available average position from `comparisons` for BRANDED and NON_BRANDED only where both periods returned that category. Use `observed_dimension_overlap` to label one-period-only observations separately, never as measured zero traffic, new traffic or lost traffic. Empty classification or a missing category may reflect eligibility or unavailable data; do not infer zero or switch to regex without a separate user question. Do not calculate property-wide brand share from partial or scoped results, or claim the classification proves brand awareness, demand or an SEO change caused the movement. End with the exact scope, dates, coverage and finality, without automatic extra reads or write operations.
 
 ## Evidence rules
 

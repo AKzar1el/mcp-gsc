@@ -215,6 +215,43 @@ test('weekly review skill maps exact and plural digest scope into the analytics 
   assert.match(source, /For an exact query, use `analytics.query` with the original query equality and all other filters/);
   assert.match(source, /If the finalized digest answers the question, report it directly/);
 });
+test('weekly review skill exposes a matched native-brand comparison without broadening the scope', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
+  const section = source.split('## Native branded versus non-branded weekly review')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a native brand workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'direct-tool clients need copyable comparison arguments');
+  const args = JSON.parse(example[1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date_a: '2026-10-08', end_date_a: '2026-10-14',
+    start_date_b: '2026-10-01', end_date_b: '2026-10-07',
+    dimension: 'brandedClassification', search_type: 'web', data_state: 'final',
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [{ dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' }],
+      filterLists: [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ],
+    }],
+  });
+  for (const [startDate, endDate] of [[args.start_date_a, args.end_date_a], [args.start_date_b, args.end_date_b]]) {
+    assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({
+      startDate, endDate, type: args.search_type, dataState: args.data_state,
+      dimensions: [args.dimension], rowLimit: 10, startRow: 0,
+      dimensionFilterGroups: args.dimension_filter_groups,
+    }));
+  }
+  assert.match(section, /gsc-brand-traffic-review/);
+  assert.match(section, /Do not run the general digest as well/);
+  assert.match(section, /eligible top-level property with sufficient traffic/);
+  assert.match(section, /Never add a query filter or substitute a query regex/);
+  assert.match(section, /`preliminary_data_possible`[\s\S]*withhold movement and recommendations, and stop further reads/);
+  assert.match(section, /`observed_dimension_overlap`[\s\S]*never as measured zero traffic/);
+  assert.match(section, /without automatic extra reads or write operations/);
+});
+
 test('search opportunity skill provides a schema-valid exact-query multi-segment workflow', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
   const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
