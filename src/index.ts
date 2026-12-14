@@ -5371,7 +5371,7 @@ class GscMcpRuntime {
           countries: z.array(z.string().trim().regex(/^[a-zA-Z]{3}$/, 'Use ISO 3166-1 alpha-3 country codes.')).min(1).max(10)
             .refine((values) => new Set(values.map((value) => value.toUpperCase())).size === values.length, 'Country list cannot contain duplicates.')
             .optional().describe('Optional 1-10 distinct searcher countries (ISO alpha-3), ORed at Google before aggregation. Use instead of country, never both; ANDed with device/page/query scopes.'),
-          include_page_movers: z.boolean().default(false).describe('Opt into one additional finalized previous-week page read, comparing exact unique pages observed in both up-to-10-row samples with the same scope. Missing rows are not zero. Preliminary snapshots still make only three requests and show no movement.'),
+          include_page_movers: z.boolean().default(false).describe('Opt into one additional finalized previous-week page read, comparing exact unique pages observed in both up-to-10-row samples with the same scope. Separately report counts and up to three impression-ranked examples per period of pages observed in only one sample, not new or lost traffic. Missing rows are not zero. Preliminary snapshots still make only three requests and show no movement.'),
           end_date: SEARCH_CONSOLE_DATE_SCHEMA
             .optional()
             .describe(
