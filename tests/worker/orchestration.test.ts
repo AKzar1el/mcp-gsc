@@ -10195,6 +10195,80 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('compares exact search appearance categories and labels overlapping category totals', async () => {
+    await saveUser(workerEnv, 'appearance-compare-user', 'appearance-compare@example.test', 'appearance-compare-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'appearance-compare-user', email: 'appearance-compare@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const compare = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParse: (value: unknown) => { success: boolean } };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['analytics.compare'];
+    const filters = [{ groupType: 'and', filters: [{
+      dimension: 'page', operator: 'equals', expression: 'https://example.com/Guide/',
+    }], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date_a: '2026-06-08', end_date_a: '2026-06-14',
+      start_date_b: '2026-06-01', end_date_b: '2026-06-07',
+      dimension: 'searchAppearance', search_type: 'web', data_state: 'final',
+      dimension_filter_groups: filters,
+    };
+    expect(compare.inputSchema.safeParse(args).success).toBe(true);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'appearance-compare-access', expires_in: 3600 });
+        if (url.endsWith('/searchAnalytics/query')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          const current = body.startDate === args.start_date_a;
+          return response({ rows: [
+            { keys: ['PRODUCT_SNIPPETS'], clicks: current ? 12 : 7, impressions: current ? 120 : 70, ctr: 0.1, position: 3 },
+            { keys: ['MERCHANT_LISTINGS'], clicks: current ? 6 : 8, impressions: current ? 60 : 80, ctr: 0.1, position: 4 },
+            ...(current ? [{ keys: ['REVIEW_SNIPPET'], clicks: 4, impressions: 20, ctr: 0.2, position: 2 }] : []),
+          ], responseAggregationType: 'byPage' });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      for (const search_type of ['discover', 'googleNews', 'webMultimodal']) {
+        await expect(compare.handler({ ...args, search_type })).rejects.toThrow(/searchAppearance.*search surface/i);
+      }
+      expect(requests).toHaveLength(0);
+      const result = await compare.handler(args) as { structuredContent: {
+        comparisons: Array<{ key: string; diff: { clicks: number } }>;
+        observed_dimension_overlap: { comparable_count: number; period_a_only_samples: Array<{ key: string }> };
+        preliminary_data_possible: boolean;
+        comparison_note: string;
+        observed_common_rows_daily_average: { note: string };
+        observed_common_rows_movement: { note: string };
+      } };
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request).toMatchObject({ dimensions: ['searchAppearance'], type: 'web', dataState: 'final' });
+        expect(request.dimensionFilterGroups).toEqual(filters);
+      }
+      const payload = result.structuredContent;
+      expect(payload.comparisons.map(({ key, diff }) => ({ key, clicks: diff.clicks })))
+        .toEqual([{ key: 'PRODUCT_SNIPPETS', clicks: 5 }, { key: 'MERCHANT_LISTINGS', clicks: -2 }]);
+      expect(payload.observed_dimension_overlap.comparable_count).toBe(2);
+      expect(payload.observed_dimension_overlap.period_a_only_samples.map(({ key }) => key)).toEqual(['REVIEW_SNIPPET']);
+      expect(payload.preliminary_data_possible).toBe(false);
+      for (const note of [payload.comparison_note, payload.observed_common_rows_daily_average.note, payload.observed_common_rows_movement.note]) {
+        expect(note).toMatch(/appearance categories can overlap/i);
+        expect(note).toMatch(/not unique traffic/i);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('applies the same Search Analytics segment and list filters to both comparison periods', async () => {
     await saveUser(
       workerEnv,

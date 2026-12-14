@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Support exact provider-returned `searchAppearance` categories in `analytics.compare` on Web, Image, Video and Search News-tab, with matched-scope reads and explicit warnings that overlapping appearance-category sums are not unique traffic; no additional OAuth scopes or read budget.
 - Support Google-native `brandedClassification` grouping in `analytics.compare` for eligible properties and supported Search surfaces, comparing only returned categories across two identically scoped periods; no additional quota or OAuth scopes.
 - Expose the existing read-only Search appearance comparison in the bundled search-opportunities Agent Skill, with copyable matched-window requests, exact scope and optional evidence-gated drilldown for clients without MCP prompts; no new API calls or OAuth scopes.
 - Expose the existing exact landing-page query-overlap workflow in the bundled search-opportunities Agent Skill, with copyable scoped arguments and evidence-safe follow-up guidance for clients without MCP prompts; no new API calls or OAuth scopes.
