@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Expose structured weekly aggregate metrics and signed finalized week-over-week changes alongside Markdown; preserve missing rows, zero-impression CTR and unavailable average position as null, with no additional Google requests.
 - Return structured weekly-digest scope metadata alongside the existing Markdown: exact property, search surface, requested data state, queried dates, reusable Google-side filters and comparison status. Preserve existing request budgets and withhold unsupported comparisons.
 - Prepare native, impression-ranked `analytics.compare` arguments in the read-only Search appearance review prompt, preserving exact scope and using the direct-query compatibility path only when native support is unavailable before any Analytics read; no new OAuth scopes or tool calls on prompt retrieval.
 - Expose counts and up to three impression-ranked exact landing pages observed in only one finalized weekly page sample when `include_page_movers` is enabled. Keep follow-up candidates separate from matched movement, preserve unknown other-period metrics and existing quota/finality boundaries, and use no additional Google requests.
