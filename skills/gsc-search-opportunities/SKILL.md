@@ -74,9 +74,35 @@ Check provider finality first. When finalized, report overlap counts, gross obse
 
 ### Search appearance and rich-result visibility
 
-Use `gsc-search-appearance-review` if the client exposes MCP prompts. Supply the authorized property, inclusive Pacific `end_date`, search surface (`web`, `image`, `video` or Search News-tab `news`), and any exact-page/section, exact-query/topic and singular or plural searcher filters. List arguments to the prompt are strings, not arrays. Otherwise, make the equivalent direct read-only comparison with `analytics.query`.
+Use `gsc-search-appearance-review` if the client exposes MCP prompts. Supply the authorized property, inclusive Pacific `end_date`, search surface (`web`, `image`, `video` or Search News-tab `news`), and any exact-page/section, exact-query/topic and singular or plural searcher filters. List arguments to the prompt are strings, not arrays. Otherwise, prefer the native structured `analytics.compare` call below when its advertised schema supports `dimension: "searchAppearance"`.
 
-Select two adjacent, equal seven-day Pacific windows ending at least three Pacific days before today, and verify exact-property read access first. Example for the latest window (illustrative dates, property and URL; replace with the user's authorized scope):
+Select two adjacent, equal seven-day Pacific windows ending at least three Pacific days before today, and verify exact-property read access first. Call `analytics.compare` once, with period A as the latest week and period B as the baseline (illustrative dates, property and URL; replace with the user's authorized scope):
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date_a": "2026-10-08",
+  "end_date_a": "2026-10-14",
+  "start_date_b": "2026-10-01",
+  "end_date_b": "2026-10-07",
+  "search_type": "web",
+  "data_state": "final",
+  "dimension": "searchAppearance",
+  "sort_by": "absolute_impression_change",
+  "observed_only_sample_limit": 3,
+  "limit": 100,
+  "start_row": 0,
+  "dimension_filter_groups": [{
+    "groupType": "and",
+    "filters": [{"dimension": "page", "operator": "equals", "expression": "https://example.com/de/Guide/"}, {"dimension": "query", "operator": "contains", "expression": "technical SEO"}],
+    "filterLists": [{"dimension": "country", "expressions": ["DEU", "AUT"]}, {"dimension": "device", "expressions": ["MOBILE", "DESKTOP"]}]
+  }]
+}
+```
+
+This uses two initial period reads plus normal bounded provider pagination and charged retries. Check `preliminary_data_possible` before drawing conclusions; if true, report only provisional observations and stop before optional reads. Use `comparisons` for matched types and `observed_dimension_overlap.period_a_only_samples` / `period_b_only_samples` for latest-only / baseline-only candidates. Check both source pagination and `result_page` for coverage. Native comparison rejects conflicting concrete aggregation modes; missing metadata is unknown. Do not retry or automatically request further result pages.
+
+**Compatibility only:** If the advertised native comparison dimension is unavailable before any Analytics read, make one `analytics.query` per week instead. Never execute both paths, or fall back after an error, incomplete response, or quota denial. Example for the latest window:
 
 ```json
 {
@@ -99,7 +125,7 @@ Select two adjacent, equal seven-day Pacific windows ending at least three Pacif
 
 For the preceding window, change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07` in this example. Use `searchAppearance` as the only grouping dimension; never guess an appearance identifier. Omit unused filters, keep exact equality case-sensitive, and use identical Google-side filters for both windows. Without selectors, omit `dimension_filter_groups`. Neither the prompt nor this workflow requires a write tool.
 
-Check `preliminary_data_possible` after each read; if true, report only observed period metrics and stop before further reads or movement conclusions. Compare only exact provider-returned appearance types observed in both finalized windows. If nonempty responses report conflicting concrete `response_aggregation_type` values, do not compare them; missing aggregation metadata is unknown. Check `has_more`, `truncated` and `byte_limit_reached` and label coverage as bounded. Report clicks, impressions, CTR and available average position for matched types; show at most three one-window-only types per period separately, without treating missing counterparts as zero, gains or losses. Appearance categories may overlap: never sum them into property totals or infer structured-data validity, indexability or ranking causality.
+On the compatibility path, check `preliminary_data_possible` after each read; if true, report only observed period metrics and stop before further reads or movement conclusions. If nonempty responses report conflicting concrete `response_aggregation_type` values, do not compare them; missing aggregation metadata is unknown. Check `has_more`, `truncated` and `byte_limit_reached` and label coverage as bounded. On either path, compare only exact provider-returned appearance types observed in both finalized windows. Report clicks, impressions, CTR and available average position for matched types; show at most three one-window-only types per period separately, without treating missing counterparts as zero, gains or losses. Appearance categories may overlap: never sum them into property totals or infer structured-data validity, indexability or ranking causality.
 
 Only if an observed type warrants further investigation and quota remains, make at most one additional `analytics.query` in one of the selected windows. Keep all original filters and add `searchAppearance` `equals` with that exact returned type to the AND group. Group by `page` (or `query` when the original scope already selects one exact page), not by `searchAppearance` again. Use `aggregation_type: "auto"`, `data_state: "final"`, `start_row: 0` and `row_limit: 100`. Skip this drilldown if the original scope already selects both an exact page and exact query. Preserve finality and sample-coverage checks on the drilldown; no further reads or write operations are authorized. Do not equate reported appearance movement with a confirmed rich-result or schema change.
 

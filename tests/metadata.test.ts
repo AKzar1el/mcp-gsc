@@ -298,9 +298,10 @@ test('search opportunity skill exposes bounded, matched Search appearance discov
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
   const section = source.split('### Search appearance and rich-result visibility')[1]?.split('\n## ')[0];
   assert.ok(section, 'direct-tool clients need a Search appearance workflow');
-  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
-  assert.ok(example, 'direct-tool clients need copyable discovery arguments');
-  const args = JSON.parse(example[1]);
+  const examples = [...section.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)];
+  assert.equal(examples.length, 2, 'direct-tool clients need native and compatibility arguments');
+  const native = JSON.parse(examples[0][1]);
+  const args = JSON.parse(examples[1][1]);
   assert.deepEqual(args, {
     site_url: 'sc-domain:example.com',
     start_date: '2026-10-08', end_date: '2026-10-14', search_type: 'web',
@@ -318,6 +319,15 @@ test('search opportunity skill exposes bounded, matched Search appearance discov
       ],
     }],
   });
+  assert.deepEqual(native, {
+    site_url: args.site_url,
+    start_date_a: args.start_date, end_date_a: args.end_date,
+    start_date_b: '2026-10-01', end_date_b: '2026-10-07',
+    search_type: args.search_type, data_state: args.data_state,
+    dimension: 'searchAppearance', sort_by: 'absolute_impression_change',
+    observed_only_sample_limit: 3, limit: 100, start_row: 0,
+    dimension_filter_groups: args.dimension_filter_groups,
+  });
   const request = {
     startDate: args.start_date, endDate: args.end_date, type: args.search_type,
     dataState: args.data_state, dimensions: args.dimensions, aggregationType: args.aggregation_type,
@@ -334,6 +344,10 @@ test('search opportunity skill exposes bounded, matched Search appearance discov
     }],
   }));
   assert.match(section, /gsc-search-appearance-review/);
+  assert.match(section, /Call `analytics.compare` once/);
+  assert.match(section, /`preliminary_data_possible` before drawing conclusions[\s\S]*stop before optional reads/);
+  assert.match(section, /`comparisons`[\s\S]*`observed_dimension_overlap.period_a_only_samples`[\s\S]*`period_b_only_samples`[\s\S]*`result_page`/);
+  assert.match(section, /unavailable before any Analytics read[\s\S]*Never execute both paths, or fall back after an error, incomplete response, or quota denial/);
   assert.match(section, /change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`/);
   assert.match(section, /`preliminary_data_possible` after each read[\s\S]*stop before further reads or movement conclusions/);
   assert.match(section, /conflicting concrete `response_aggregation_type` values, do not compare/);
