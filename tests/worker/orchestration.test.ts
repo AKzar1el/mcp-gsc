@@ -2330,6 +2330,67 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares a native Search Appearance comparison with exact scope and a non-duplicating fallback', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const base = { site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'image' };
+    const expected = {
+      site_url: base.site_url, start_date_a: '2026-11-04', end_date_a: '2026-11-10',
+      start_date_b: '2026-10-28', end_date_b: '2026-11-03', search_type: 'image',
+      dimension: 'searchAppearance', data_state: 'final', sort_by: 'absolute_impression_change',
+      observed_only_sample_limit: 3, limit: 100, start_row: 0,
+    };
+    try {
+      for (const [selectors, groups] of [
+        [{}, undefined],
+        [{ page_url: 'https://example.com/Guide/', query: 'Technical SEO', countries: 'deu,aut', devices: 'mobile,desktop' }, [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'equals', expression: 'https://example.com/Guide/' },
+            { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+          ],
+          filterLists: [
+            { dimension: 'country', expressions: ['DEU', 'AUT'] },
+            { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+          ],
+        }]],
+        [{ page_contains: '/guides/', query_contains: 'seo', country: 'deu', device: 'mobile' }, [{
+          groupType: 'and', filters: [
+            { dimension: 'page', operator: 'contains', expression: '/guides/' },
+            { dimension: 'query', operator: 'contains', expression: 'seo' },
+            { dimension: 'country', operator: 'equals', expression: 'DEU' },
+            { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+          ],
+        }]],
+        [{ countries: 'deu,aut' }, [{ groupType: 'and', filters: [], filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        ] }]],
+      ] as const) {
+        const parsed = await prompt.argsSchema.safeParseAsync({ ...base, ...selectors });
+        expect(parsed.success).toBe(true);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        const nativeArgs = guidance.split('\n').find((line) => line.startsWith('{') && line.includes('"dimension":"searchAppearance"'));
+        expect(nativeArgs).toBeDefined();
+        expect(JSON.parse(nativeArgs!)).toEqual({ ...expected, ...(groups ? { dimension_filter_groups: groups } : {}) });
+        expect(guidance).toContain('analytics.compare once');
+        expect(guidance).toContain('before any Analytics read');
+        expect(guidance).toContain('Do not run both paths');
+        expect(guidance).toContain('observed_dimension_overlap');
+        expect(guidance).toContain('conflicting concrete');
+        expect(guidance).toContain('pagination');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('anchors Search Appearance comparisons to finalized, explicit Pacific weeks', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
