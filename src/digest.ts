@@ -119,6 +119,24 @@ function assertConsistentWeeklyAggregation(
 
 export type WeeklyDigestComparisonStatus = 'finalized_comparison' | 'preliminary_snapshot' | 'finality_unverified' | 'missing_aggregate';
 
+interface WeeklyAggregateMetrics {
+  clicks: number;
+  impressions: number;
+  ctr: number | null;
+  position: number | null;
+}
+
+interface WeeklyAggregateEvidence {
+  current: WeeklyAggregateMetrics | null;
+  previous: WeeklyAggregateMetrics | null;
+  change: {
+    clicks_delta: number;
+    impressions_delta: number;
+    ctr_percentage_point_delta: number | null;
+    position_delta: number | null;
+  } | null;
+}
+
 export type WeeklyDigestReport = {
   markdown: string;
   scope: {
@@ -130,6 +148,7 @@ export type WeeklyDigestReport = {
     dimension_filter_groups: DimensionFilterGroup[];
     comparison_status: WeeklyDigestComparisonStatus;
   };
+  aggregate_evidence: WeeklyAggregateEvidence;
 };
 
 export async function generateWeeklyDigestReport(
@@ -205,6 +224,7 @@ export async function generateWeeklyDigestReport(
       dimension_filter_groups: dimensionFilterGroups ?? [],
       comparison_status,
     },
+    aggregate_evidence: weeklyAggregateEvidence(currentTotalsResponse.rows[0], prevTotalsResponse?.rows[0], comparison_status),
   });
   const pageScopeNotice = pageUrl
     ? `> **Exact page URL filter:** Metrics, queries and pages are restricted to ${escapeMarkdownInline(pageUrl)} using Google's case-sensitive page equals filter; this is not property-wide traffic or sibling-page traffic.`
@@ -561,6 +581,29 @@ function totalsFromRow(row: SearchAnalyticsRow | undefined): SiteTotals {
     ctr: row.ctr ?? 0,
     position: observedPosition(row) ?? null,
   };
+}
+
+function weeklyAggregateEvidence(
+  currentRow: SearchAnalyticsRow | undefined,
+  previousRow: SearchAnalyticsRow | undefined,
+  status: WeeklyDigestComparisonStatus,
+): WeeklyAggregateEvidence {
+  const observed = (row: SearchAnalyticsRow | undefined): WeeklyAggregateMetrics | null => row ? {
+    clicks: row.clicks,
+    impressions: row.impressions,
+    ctr: row.impressions > 0 ? row.ctr : null,
+    position: observedPosition(row) ?? null,
+  } : null;
+  const current = observed(currentRow);
+  // Match the Markdown report: a fresh or contradicted-finality snapshot exposes only the current week.
+  const previous = status === 'preliminary_snapshot' || status === 'finality_unverified' ? null : observed(previousRow);
+  const change = status === 'finalized_comparison' && current && previous ? {
+    clicks_delta: current.clicks - previous.clicks,
+    impressions_delta: current.impressions - previous.impressions,
+    ctr_percentage_point_delta: current.ctr !== null && previous.ctr !== null ? (current.ctr - previous.ctr) * 100 : null,
+    position_delta: current.position !== null && previous.position !== null ? current.position - previous.position : null,
+  } : null;
+  return { current, previous, change };
 }
 
 function rowsToQueries(rows: SearchAnalyticsRow[]): QueryRow[] {

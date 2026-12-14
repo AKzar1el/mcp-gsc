@@ -11985,14 +11985,21 @@ describe('Worker orchestration', () => {
     const pageUrl = 'https://example.com/de/pricing/';
     const requests: Array<Record<string, unknown>> = [];
     const originalFetch = globalThis.fetch;
-    let responseMode: 'normal' | 'incomplete' | 'missing' = 'normal';
+    let responseMode: 'normal' | 'incomplete' | 'missing' | 'missing_current' | 'missing_previous' | 'zero' = 'normal';
     try {
       globalThis.fetch = async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as { dimensions: string[] };
+        const body = JSON.parse(String(init?.body)) as { dimensions: string[]; endDate: string };
         requests.push(body);
         const keys = body.dimensions[0] === 'query' ? [exactQuery] : body.dimensions[0] === 'page' ? [pageUrl] : [];
+        const previous = body.endDate === '2026-09-10';
+        const missingAggregate = !body.dimensions.length && (responseMode === 'missing'
+          || (responseMode === 'missing_current' && !previous) || (responseMode === 'missing_previous' && previous));
+        const metric = responseMode === 'zero' && previous
+          ? { clicks: 0, impressions: 0, ctr: 0, position: 0 }
+          : previous ? { clicks: 2, impressions: 200, ctr: 0.01, position: 10 }
+            : { clicks: 4, impressions: 100, ctr: 0.04, position: 8 };
         return response({
-          rows: responseMode === 'missing' && !body.dimensions.length ? [] : [{ keys, clicks: 1, impressions: 100, ctr: 0.01, position: 8 }],
+          rows: missingAggregate ? [] : [{ keys, ...metric }],
           ...(responseMode === 'incomplete' && !body.dimensions.length ? { metadata: { firstIncompleteDate: '2026-09-10' } } : {}),
         });
       };
@@ -12005,6 +12012,9 @@ describe('Worker orchestration', () => {
         [getSearchConsoleCalendarDate(), 3, 'normal', 'preliminary_snapshot'],
         ['2026-09-17', 5, 'incomplete', 'finality_unverified'],
         ['2026-09-17', 5, 'missing', 'missing_aggregate'],
+        ['2026-09-17', 5, 'missing_current', 'missing_aggregate'],
+        ['2026-09-17', 5, 'missing_previous', 'missing_aggregate'],
+        ['2026-09-17', 5, 'zero', 'finalized_comparison'],
       ] as const) {
         responseMode = mode;
         requests.length = 0;
@@ -12037,6 +12047,16 @@ describe('Worker orchestration', () => {
           comparison_status: comparisonStatus,
         });
         expect(result.structuredContent?.markdown).toBe(result.content[0]?.text);
+        expect(result.structuredContent?.aggregate_evidence).toEqual({
+          current: mode === 'missing' || mode === 'missing_current' ? null : { clicks: 4, impressions: 100, ctr: 0.04, position: 8 },
+          previous: count === 3 || mode === 'incomplete' || mode === 'missing' || mode === 'missing_previous' ? null
+            : mode === 'zero' ? { clicks: 0, impressions: 0, ctr: null, position: null }
+              : { clicks: 2, impressions: 200, ctr: 0.01, position: 10 },
+          change: comparisonStatus === 'finalized_comparison'
+            ? mode === 'zero' ? { clicks_delta: 4, impressions_delta: 100, ctr_percentage_point_delta: null, position_delta: null }
+              : { clicks_delta: 2, impressions_delta: -100, ctr_percentage_point_delta: 3, position_delta: -2 }
+            : null,
+        });
       }
     } finally {
       globalThis.fetch = originalFetch;

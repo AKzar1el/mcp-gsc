@@ -1094,6 +1094,13 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
   result_page: RESULT_PAGE_OUTPUT_SCHEMA,
 };
 
+const WEEKLY_AGGREGATE_METRICS_SCHEMA = z.object({
+  clicks: z.number(),
+  impressions: z.number(),
+  ctr: z.number().nullable().describe('Provider CTR as a fraction; null for zero recorded impressions.'),
+  position: z.number().nullable().describe('Observed average position; null when unavailable.'),
+});
+
 const WEEKLY_DIGEST_OUTPUT_SCHEMA = {
   markdown: z.string(),
   scope: z.object({
@@ -1104,6 +1111,16 @@ const WEEKLY_DIGEST_OUTPUT_SCHEMA = {
     previous_period: z.object({ start_date: z.string(), end_date: z.string() }).nullable().describe('Null when the previous week was not requested.'),
     dimension_filter_groups: z.array(SEARCH_ANALYTICS_FILTER_GROUP_SCHEMA).describe('Exact Google-side scope used by the digest; empty when unfiltered.'),
     comparison_status: z.enum(['finalized_comparison', 'preliminary_snapshot', 'finality_unverified', 'missing_aggregate']).describe('Only finalized_comparison permits the digest aggregate week-over-week interpretation; returned dimension samples remain bounded.'),
+  }),
+  aggregate_evidence: z.object({
+    current: WEEKLY_AGGREGATE_METRICS_SCHEMA.nullable().describe('Directly returned current-period aggregate, or null when no row was returned.'),
+    previous: WEEKLY_AGGREGATE_METRICS_SCHEMA.nullable().describe('Directly returned previous-period aggregate, or null when absent or withheld for a preliminary or finality-unverified snapshot.'),
+    change: z.object({
+      clicks_delta: z.number(),
+      impressions_delta: z.number(),
+      ctr_percentage_point_delta: z.number().nullable(),
+      position_delta: z.number().nullable(),
+    }).nullable().describe('Current minus previous; only available for finalized_comparison. CTR change is in percentage points; a negative position delta is an improvement in observed average position, not a live rank.'),
   }),
 };
 
