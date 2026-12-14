@@ -169,6 +169,10 @@ export async function fetchIncidentTimelineSources(
 }
 
 const nullableMetric = z.number().finite().nullable();
+const changePointObservationSchema = z.object({
+  date: z.string(),
+  impressions: z.number().finite().nonnegative(),
+});
 const periodSchema = z.object({
   start_date: z.string(),
   end_date: z.string(),
@@ -264,8 +268,10 @@ export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
     scope_note: z.string(),
   }).nullable(),
   change_points: z.array(z.object({
-    date: z.string(),
+    date: z.string().describe('First date of the two-day following evidence window, not a confirmed onset date.'),
     direction: z.enum(['decline', 'increase']),
+    preceding_observations: z.array(changePointObservationSchema).length(3),
+    following_observations: z.array(changePointObservationSchema).length(2),
     preceding_three_day_median_impressions: z.number(),
     following_two_day_median_impressions: z.number(),
     impressions_change_pct: z.number(),
@@ -399,18 +405,23 @@ function abruptChanges(daily: TimelineDay[]): z.infer<typeof INCIDENT_TIMELINE_O
   for (let i = 3; i + 1 < daily.length; i++) {
     const surrounding = daily.slice(i - 3, i + 2);
     if (surrounding.some((day) => day.state === 'omitted' || day.preliminary)) continue;
-    const pre = median(surrounding.slice(0, 3).map((day) => day.impressions!));
-    const post = median(surrounding.slice(3).map((day) => day.impressions!));
+    const observations = surrounding.map((day) => ({ date: day.date, impressions: day.impressions! }));
+    const preceding = observations.slice(0, 3);
+    const following = observations.slice(3);
+    const pre = median(preceding.map((day) => day.impressions));
+    const post = median(following.map((day) => day.impressions));
     if (pre < 20) continue; // Avoid unstable relative changes at negligible volume.
     const ratio = post / pre;
     if (ratio > 0.5 && ratio < 2) continue;
     candidates.push({
       date: daily[i].date,
       direction: ratio <= 0.5 ? 'decline' : 'increase',
+      preceding_observations: preceding,
+      following_observations: following,
       preceding_three_day_median_impressions: pre,
       following_two_day_median_impressions: post,
       impressions_change_pct: (ratio - 1) * 100,
-      note: 'Heuristic candidate only: 3 reported prior dates versus 2 reported following dates; no causal or statistical attribution.',
+      note: 'Heuristic candidate only: 3 reported prior dates versus 2 reported following dates. The candidate date starts the following window; it is not necessarily the first changed day. No causal or statistical attribution.',
     });
   }
   // Prevent one sustained drop from producing several nearby candidates.

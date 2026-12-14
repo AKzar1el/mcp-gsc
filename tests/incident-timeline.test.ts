@@ -112,7 +112,33 @@ test('synthetic abrupt search collapse produces correct daily and window deltas 
   assert.equal(result.change_points[0]?.date, '2026-09-06');
   assert.equal(result.change_points[0]?.direction, 'decline');
   assert.equal(result.change_points[0]?.impressions_change_pct, -97);
+  assert.deepEqual(result.change_points[0]?.preceding_observations, [
+    { date: '2026-09-03', impressions: 1000 },
+    { date: '2026-09-04', impressions: 1000 },
+    { date: '2026-09-05', impressions: 1000 },
+  ]);
+  assert.deepEqual(result.change_points[0]?.following_observations, [
+    { date: '2026-09-06', impressions: 30 },
+    { date: '2026-09-07', impressions: 30 },
+  ]);
   assert.match(result.interpretation_note, /not proof.*algorithm update/i);
+});
+
+test('a change-point candidate date is the start of its evidence window, not necessarily the first low day', () => {
+  const args = input({ end_date: '2026-09-05' });
+  const dates = planIncidentTimeline(args).dates;
+  const result = analyze(args, dates.map((day, i) => row(day, 0, i < 4 ? 100 : 0)));
+  assert.equal(result.change_points.length, 1);
+  const candidate = result.change_points[0];
+  assert.equal(candidate.date, '2026-09-04');
+  assert.equal(candidate.following_two_day_median_impressions, 50);
+  assert.deepEqual(candidate.following_observations, [
+    { date: '2026-09-04', impressions: 100 },
+    { date: '2026-09-05', impressions: 0 },
+  ]);
+  assert.match(candidate.note, /not necessarily.*first/i);
+  // An omitted date, unlike an explicitly reported zero, cannot support this candidate.
+  assert.equal(analyze(args, dates.slice(0, 4).map((day) => row(day, 0, 100))).change_points.length, 0);
 });
 
 test('reported zero, omitted dates and unfiltered property control are separate evidence states', () => {
@@ -217,12 +243,21 @@ test('90-day filtered timeline retains a bounded control summary without inventi
   });
   const dates = planIncidentTimeline(args).dates;
   assert.equal(dates.length, INCIDENT_TIMELINE_MAX_DAYS);
-  const rows = dates.map((day, i) => row(day, 123456 + i, 9876543 + i, 8.123456789));
+  const rows = dates.map((day, i) => row(day, 123456 + i,
+    Math.floor(i / 18) % 2 === 0 ? 9876543 + i : 987654 + i, 8.123456789));
   const result = analyze(args, rows, { control: { rows } });
   assert.equal(result.daily.length, INCIDENT_TIMELINE_MAX_DAYS);
   assert.equal(result.property_control?.comparison.status, 'complete_observed');
   assert.equal(result.property_control?.baseline.position_coverage, 'unsupported');
   assert.equal(result.property_control?.comparison.impression_weighted_position_change, null);
+  assert.equal(result.change_points.length, 4);
+  for (const candidate of result.change_points) {
+    assert.equal(candidate.preceding_observations.length, 3);
+    assert.equal(candidate.following_observations.length, 2);
+    for (const observation of [...candidate.preceding_observations, ...candidate.following_observations]) {
+      assert.equal(observation.impressions, result.daily.find((day) => day.date === observation.date)?.impressions);
+    }
+  }
   assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength < STRUCTURED_RESULT_BYTE_BUDGET);
 });
 
