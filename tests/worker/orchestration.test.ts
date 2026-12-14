@@ -11978,25 +11978,35 @@ describe('Worker orchestration', () => {
     );
     const handler = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: Record<string, unknown> }>;
       }>;
     })._registeredTools['reports.weekly_digest'].handler;
     const exactQuery = 'Technical SEO';
     const pageUrl = 'https://example.com/de/pricing/';
     const requests: Array<Record<string, unknown>> = [];
     const originalFetch = globalThis.fetch;
+    let responseMode: 'normal' | 'incomplete' | 'missing' = 'normal';
     try {
       globalThis.fetch = async (_input, init) => {
         const body = JSON.parse(String(init?.body)) as { dimensions: string[] };
         requests.push(body);
         const keys = body.dimensions[0] === 'query' ? [exactQuery] : body.dimensions[0] === 'page' ? [pageUrl] : [];
-        return response({ rows: [{ keys, clicks: 1, impressions: 100, ctr: 0.01, position: 8 }] });
+        return response({
+          rows: responseMode === 'missing' && !body.dimensions.length ? [] : [{ keys, clicks: 1, impressions: 100, ctr: 0.01, position: 8 }],
+          ...(responseMode === 'incomplete' && !body.dimensions.length ? { metadata: { firstIncompleteDate: '2026-09-10' } } : {}),
+        });
       };
       const args = {
         site_url: 'sc-domain:example.com', query: exactQuery, page_url: pageUrl,
         search_type: 'image', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
       };
-      for (const [endDate, count] of [['2026-09-17', 5], [getSearchConsoleCalendarDate(), 3]] as const) {
+      for (const [endDate, count, mode, comparisonStatus] of [
+        ['2026-09-17', 5, 'normal', 'finalized_comparison'],
+        [getSearchConsoleCalendarDate(), 3, 'normal', 'preliminary_snapshot'],
+        ['2026-09-17', 5, 'incomplete', 'finality_unverified'],
+        ['2026-09-17', 5, 'missing', 'missing_aggregate'],
+      ] as const) {
+        responseMode = mode;
         requests.length = 0;
         const result = await handler({ ...args, end_date: endDate });
         expect(result.isError).not.toBe(true);
@@ -12015,6 +12025,18 @@ describe('Worker orchestration', () => {
         }
         expect(result.content[0]?.text).toContain('**Exact query filter:** Technical SEO');
         expect(result.content[0]?.text).toContain('case-sensitive');
+        const current = requests.find((request) => request.endDate === endDate)!;
+        const previous = requests.find((request) => request.endDate !== endDate);
+        expect(result.structuredContent?.scope).toEqual({
+          site_url: args.site_url,
+          search_type: args.search_type,
+          data_state: count === 3 ? 'all' : 'final',
+          current_period: { start_date: current.startDate, end_date: current.endDate },
+          previous_period: previous ? { start_date: previous.startDate, end_date: previous.endDate } : null,
+          dimension_filter_groups: current.dimensionFilterGroups,
+          comparison_status: comparisonStatus,
+        });
+        expect(result.structuredContent?.markdown).toBe(result.content[0]?.text);
       }
     } finally {
       globalThis.fetch = originalFetch;
@@ -12195,9 +12217,9 @@ describe('Worker orchestration', () => {
         throw new Error(`Unexpected outbound request: ${url}`);
       };
 
-      await tools['reports.weekly_digest'].handler({
+      const defaultDigest = await tools['reports.weekly_digest'].handler({
         site_url: 'https://example.com/',
-      });
+      }) as { structuredContent?: Record<string, unknown> };
 
       expect(analyticsRequests).toHaveLength(5);
       expect(analyticsRequests.map((request) => request.startDate)).toEqual([
@@ -12216,6 +12238,12 @@ describe('Worker orchestration', () => {
       ]);
       expect(analyticsRequests.every((request) => request.type === undefined)).toBe(true);
       expect(analyticsRequests.every((request) => request.dimensionFilterGroups === undefined)).toBe(true);
+      expect(defaultDigest.structuredContent?.scope).toEqual({
+        site_url: 'https://example.com/', search_type: 'web', data_state: 'final',
+        current_period: { start_date: '2026-09-10', end_date: '2026-09-16' },
+        previous_period: { start_date: '2026-09-03', end_date: '2026-09-09' },
+        dimension_filter_groups: [], comparison_status: 'missing_aggregate',
+      });
 
       analyticsRequests.length = 0;
       const imageDigest = await tools['reports.weekly_digest'].handler({
@@ -12225,7 +12253,7 @@ describe('Worker orchestration', () => {
         device: 'mobile',
         query_contains: 'technical seo',
         country: 'deu',
-      }) as { content: Array<{ text: string }> };
+      }) as { content: Array<{ text: string }>; structuredContent?: { scope?: { dimension_filter_groups: unknown } } };
       expect(analyticsRequests).toHaveLength(5);
       expect(analyticsRequests.every((request) => request.type === 'image')).toBe(true);
       expect(analyticsRequests.every((request) => JSON.stringify(request.dimensionFilterGroups) === JSON.stringify([{
@@ -12243,6 +12271,7 @@ describe('Worker orchestration', () => {
       expect(imageDigest.content[0]?.text).toContain('**Query topic filter:** technical seo');
       expect(imageDigest.content[0]?.text).toContain('**Country filter:** DEU');
       expect(imageDigest.content[0]?.text).toContain('not property-wide totals');
+      expect(imageDigest.structuredContent?.scope?.dimension_filter_groups).toEqual(analyticsRequests[0].dimensionFilterGroups);
     } finally {
       globalThis.fetch = originalFetch;
       vi.useRealTimers();

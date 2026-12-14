@@ -64,7 +64,7 @@ import {
 } from './tool-rate-limit';
 export { ToolRateLimiter } from './tool-rate-limiter-do';
 import {
-  generateWeeklyDigest,
+  generateWeeklyDigestReport,
   resolveWeeklyDigestEndDate,
   weeklyDigestAnalyticsRequestCount,
 } from './digest';
@@ -1096,6 +1096,15 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
 
 const WEEKLY_DIGEST_OUTPUT_SCHEMA = {
   markdown: z.string(),
+  scope: z.object({
+    site_url: z.string(),
+    search_type: z.enum(['web', 'image', 'video', 'news']),
+    data_state: z.enum(['all', 'final']).describe('Requested provider data state, not independent proof of finality.'),
+    current_period: z.object({ start_date: z.string(), end_date: z.string() }),
+    previous_period: z.object({ start_date: z.string(), end_date: z.string() }).nullable().describe('Null when the previous week was not requested.'),
+    dimension_filter_groups: z.array(SEARCH_ANALYTICS_FILTER_GROUP_SCHEMA).describe('Exact Google-side scope used by the digest; empty when unfiltered.'),
+    comparison_status: z.enum(['finalized_comparison', 'preliminary_snapshot', 'finality_unverified', 'missing_aggregate']).describe('Only finalized_comparison permits the digest aggregate week-over-week interpretation; returned dimension samples remain bounded.'),
+  }),
 };
 
 function toolResponse<T extends Record<string, unknown>>(
@@ -5427,7 +5436,7 @@ class GscMcpRuntime {
         if (sharedBudgetError) return sharedBudgetError;
 
         try {
-          const markdown = await generateWeeklyDigest(
+          const payload = await generateWeeklyDigestReport(
             this.getAccessTokenLifecycle(),
             googleId,
             site_url,
@@ -5445,11 +5454,10 @@ class GscMcpRuntime {
             query,
             include_page_movers,
           );
-          const payload = { markdown };
           if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > COLLECTION_LIST_BYTE_BUDGET) {
             return toolError('Weekly digest exceeds the response byte limit. Use narrower page or query filters, or review the data with bounded Search Analytics tools; no partial report was returned.');
           }
-          return toolResponse(markdown, payload);
+          return toolResponse(payload.markdown, payload);
         } catch (err) {
           if (err instanceof GoogleRefreshTokenRevokedError) {
             throw new Error(GSC_ACCESS_REVOKED_MESSAGE);

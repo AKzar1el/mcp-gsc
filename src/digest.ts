@@ -117,7 +117,22 @@ function assertConsistentWeeklyAggregation(
   }
 }
 
-export async function generateWeeklyDigest(
+export type WeeklyDigestComparisonStatus = 'finalized_comparison' | 'preliminary_snapshot' | 'finality_unverified' | 'missing_aggregate';
+
+export type WeeklyDigestReport = {
+  markdown: string;
+  scope: {
+    site_url: string;
+    search_type: 'web' | 'image' | 'video' | 'news';
+    data_state: 'all' | 'final';
+    current_period: { start_date: string; end_date: string };
+    previous_period: { start_date: string; end_date: string } | null;
+    dimension_filter_groups: DimensionFilterGroup[];
+    comparison_status: WeeklyDigestComparisonStatus;
+  };
+};
+
+export async function generateWeeklyDigestReport(
   accessTokens: GoogleAccessTokenProvider,
   googleId: string,
   siteUrl: string,
@@ -134,7 +149,7 @@ export async function generateWeeklyDigest(
   pageUrl?: string,
   query?: string,
   includePageMovers = false,
-): Promise<string> {
+): Promise<WeeklyDigestReport> {
   if (pageContains && pageUrl) {
     throw new Error('Use page_contains or page_url, not both.');
   }
@@ -179,6 +194,18 @@ export async function generateWeeklyDigest(
   const dimensionFilterGroups: DimensionFilterGroup[] | undefined = filters.length > 0 || filterLists.length > 0
     ? [{ groupType: 'and', filters, ...(filterLists.length ? { filterLists } : {}) }]
     : undefined;
+  const report = (markdown: string, comparison_status: WeeklyDigestComparisonStatus): WeeklyDigestReport => ({
+    markdown,
+    scope: {
+      site_url: siteUrl,
+      search_type: searchType,
+      data_state: requestedDataState,
+      current_period: { start_date: dates.currentStart, end_date: dates.currentEnd },
+      previous_period: isPreliminary ? null : { start_date: dates.prevStart, end_date: dates.prevEnd },
+      dimension_filter_groups: dimensionFilterGroups ?? [],
+      comparison_status,
+    },
+  });
   const pageScopeNotice = pageUrl
     ? `> **Exact page URL filter:** Metrics, queries and pages are restricted to ${escapeMarkdownInline(pageUrl)} using Google's case-sensitive page equals filter; this is not property-wide traffic or sibling-page traffic.`
     : pageContains
@@ -358,7 +385,7 @@ export async function generateWeeklyDigest(
         ? 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made because source finality is unverified. Recheck after both periods are finalized.'
         : 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made from these preliminary numbers. Recheck after the week is finalized.',
     );
-    return lines.join('\n');
+    return report(lines.join('\n'), finalityContradicted ? 'finality_unverified' : 'preliminary_snapshot');
   }
 
   if (!prevTotalsResponse || !prevQueriesResponse) {
@@ -386,7 +413,7 @@ export async function generateWeeklyDigest(
       .filter((row) => row.query.trim() !== '' && !isOperatorQuery(row.query) && row.impressions > 0)
       .sort((a, b) => b.impressions - a.impressions || a.query.localeCompare(b.query))
       .slice(0, 3);
-    return [
+    return report([
       `# Your weekly site report - ${escapeMarkdownInline(siteDisplayName(siteUrl))}`,
       `### Week of ${dates.currentStart} to ${dates.currentEnd}`,
       '',
@@ -434,7 +461,7 @@ export async function generateWeeklyDigest(
       '1. Open the Search Console Performance report and check its latest available reporting date.',
       '2. Query the same period grouped by date, or compare an earlier finalized week, to identify which days contain data.',
       '3. Search Analytics alone does not tell us whether Google crawled or indexed a URL; use this server\'s `urls.inspect` tool to inspect Google\'s indexed version of a representative URL, not the live page, before diagnosing an indexing issue.',
-    ].join('\n');
+    ].join('\n'), 'missing_aggregate');
   }
   assertConsistentWeeklyAggregation(currentTotalsResponse, prevTotalsResponse, 'totals');
   assertConsistentWeeklyAggregation(currentQueriesResponse, prevQueriesResponse, 'queries');
@@ -477,7 +504,7 @@ export async function generateWeeklyDigest(
         },
       };
 
-  return renderMarkdown({
+  return report(renderMarkdown({
     siteUrl,
     searchTypeNotice,
     pageScopeNotice,
@@ -495,7 +522,12 @@ export async function generateWeeklyDigest(
     currentPages,
     pageMovement: prevPagesResponse ? renderObservedPageMovement(currentPagesResponse, prevPagesResponse) : undefined,
     action,
-  });
+  }), 'finalized_comparison');
+}
+
+// Preserve the existing Markdown-only helper for direct callers.
+export async function generateWeeklyDigest(...args: Parameters<typeof generateWeeklyDigestReport>): Promise<string> {
+  return (await generateWeeklyDigestReport(...args)).markdown;
 }
 
 function computeDateRanges(endDate: string): DateRanges {
