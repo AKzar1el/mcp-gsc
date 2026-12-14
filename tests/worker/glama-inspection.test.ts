@@ -216,6 +216,36 @@ describe('Glama inspection mode', () => {
     });
   });
 
+  it('advertises bounded incident change-point observations in tools/list', async () => {
+    const inspectionEnv: InspectionEnv = {
+      ...workerEnv,
+      GLAMA_INSPECTION_MODE: 'true',
+      GSC_ACCESS_MODE: 'readonly',
+    };
+    const reply = await callWorker(
+      request({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      inspectionEnv,
+    );
+    expect(reply.status).toBe(200);
+    const envelope = await readJsonRpc(reply);
+    expect(envelope).not.toHaveProperty('error');
+    const tools = (envelope.result as {
+      tools: Array<{ name: string; outputSchema?: { properties: Record<string, unknown> } }>;
+    }).tools;
+    const schema = tools.find((tool) => tool.name === 'diagnostics.incident_timeline')?.outputSchema;
+    const observationItems = { properties: { date: { type: 'string' }, impressions: { type: 'number' } } };
+    expect(schema?.properties.change_points).toMatchObject({
+      maxItems: 4,
+      items: {
+        required: expect.arrayContaining(['preceding_observations', 'following_observations']),
+        properties: {
+          preceding_observations: { minItems: 3, maxItems: 3, items: observationItems },
+          following_observations: { minItems: 2, maxItems: 2, items: observationItems },
+        },
+      },
+    });
+  });
+
   it('exposes guided prompts through the client-facing MCP protocol without provider access', async () => {
     const inspectionEnv: InspectionEnv = {
       ...workerEnv,
@@ -275,6 +305,8 @@ describe('Glama inspection mode', () => {
     expect(incidentEnvelope).not.toHaveProperty('error');
     expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.incident_timeline');
     expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.query_page_shift');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('preceding_observations and following_observations');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('not necessarily the first changed day');
     const segmentIncident = await callWorker(
       request({
         jsonrpc: '2.0',
