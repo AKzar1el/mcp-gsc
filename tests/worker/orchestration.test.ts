@@ -11913,7 +11913,7 @@ describe('Worker orchestration', () => {
     );
     const handler = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: { markdown: string } }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: { markdown: string; page_movement_evidence?: unknown } }>;
       }>;
     })._registeredTools['reports.weekly_digest'].handler;
     const originalFetch = globalThis.fetch;
@@ -11930,6 +11930,14 @@ describe('Worker orchestration', () => {
       expect(result.isError).not.toBe(true);
       expect(result.structuredContent?.markdown).toContain('## Observed landing-page movement');
       expect(result.structuredContent?.markdown).toContain('15 -> 3 (-12 clicks)');
+      expect(result.structuredContent?.page_movement_evidence).toEqual({
+        current_identified_page_count: 1,
+        previous_identified_page_count: 1,
+        matched_page_count: 1,
+        selected_movers: [{ page: 'https://example.com/de/pricing/', previous_clicks: 15, current_clicks: 3, clicks_delta: -12, previous_impressions: 100, current_impressions: 100, impressions_delta: 0 }],
+        current_only: { count: 0, examples: [] },
+        previous_only: { count: 0, examples: [] },
+      });
       expect(requests).toHaveLength(6);
       expect(requests.filter((request) => (request.dimensions as string[])[0] === 'page')).toHaveLength(2);
       for (const request of requests) {
@@ -12062,6 +12070,7 @@ describe('Worker orchestration', () => {
           comparison_status: comparisonStatus,
         });
         expect(result.structuredContent?.markdown).toBe(result.content[0]?.text);
+        expect(result.structuredContent?.page_movement_evidence).toBeNull();
         expect(result.structuredContent?.aggregate_evidence).toEqual({
           current: mode === 'missing' || mode === 'missing_current' ? null : { clicks: 4, impressions: 100, ctr: 0.04, position: 8 },
           previous: count === 3 || mode === 'incomplete' || mode === 'missing' || mode === 'missing_previous' ? null
