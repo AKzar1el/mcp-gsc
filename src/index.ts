@@ -1421,7 +1421,7 @@ const TOOL_CATALOG = [
   {
     name: 'analytics.compare',
     description:
-      'Compare only dimension keys observed in both Search Console date ranges; missing rows are not zero traffic. observed_only_sample_limit (default 3, max 10) increases bounded one-period-only query/page examples for follow-up investigation without comparing absent rows. Optional sort_by ranks observed click, relative click-percentage (positive baseline clicks only), impression, CTR or average-position movement; click_change_direction, impression_change_direction, ctr_change_direction, position_change_direction, min_baseline_clicks (period B), min_absolute_click_change (raw clicks) and min_impressions_per_period narrow common rows before pagination. Discover and Google News lack average position. Both periods use the same search type, finalized/all data state and filters; this adds no Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes before local filtering and pagination.',
+      'Compare only dimension keys observed in both Search Console date ranges; missing rows are not zero traffic. Group by brandedClassification to compare Google-native BRANDED/NON_BRANDED categories for eligible top-level properties on Web, Image, Video or Search News-tab from 2026-02-21; query filters are incompatible. observed_only_sample_limit (default 3, max 10) increases bounded one-period-only query/page examples for follow-up investigation without comparing absent rows. Optional sort_by ranks observed click, relative click-percentage (positive baseline clicks only), impression, CTR or average-position movement; click_change_direction, impression_change_direction, ctr_change_direction, position_change_direction, min_baseline_clicks (period B), min_absolute_click_change (raw clicks) and min_impressions_per_period narrow common rows before pagination. Discover and Google News lack average position. Both periods use the same search type, finalized/all data state and filters; this adds no Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes before local filtering and pagination.',
   },
   {
     name: 'diagnostics.query_page_shift',
@@ -4832,7 +4832,7 @@ class GscMcpRuntime {
       'analytics.compare',
       {
         title: 'Compare Performance Between Periods',
-        description: 'Compare Search Console clicks, impressions, CTR, and available average position between two date ranges for a selected dimension. Only keys observed in both periods are compared; up to three observed-only examples per period by default (configurable to ten) help identify follow-up checks, not new/lost traffic (missing rows are not zero). Web, Image, Video and Search News-tab support query/page/country/device. webMultimodal (Google Lens/Circle to Search/image-upload traffic), Discover and Google News support only page/country/device; Discover and Google News do not return average position (null, never an invented rank). Apply the same search type, data state and filters to both periods. Finalized data is the default; all may include preliminary data. Results default to absolute raw click-change ranking; opt-in impression, CTR or average-position movement ranking uses observed common rows without implying live rankings. Optional click_change_direction and impression_change_direction isolate observed raw/daily movement; ctr_change_direction isolates unrounded CTR gains or losses, while position_change_direction separates available average-position improvements from declines. min_absolute_click_change removes small raw click movements before bounded pagination without extra Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes across all matched rows before local filters and pagination, not property-wide totals.',
+        description: 'Compare Search Console clicks, impressions, CTR, and available average position between two date ranges for a selected dimension. Only keys observed in both periods are compared; up to three observed-only examples per period by default (configurable to ten) help identify follow-up checks, not new/lost traffic (missing rows are not zero). Web, Image, Video and Search News-tab support query/page/country/device and eligible Google-native brandedClassification. webMultimodal (Google Lens/Circle to Search/image-upload traffic), Discover and Google News support only page/country/device; Discover and Google News do not return average position (null, never an invented rank). Apply the same search type, data state and filters to both periods. Finalized data is the default; all may include preliminary data. Results default to absolute raw click-change ranking; opt-in impression, CTR or average-position movement ranking uses observed common rows without implying live rankings. Optional click_change_direction and impression_change_direction isolate observed raw/daily movement; ctr_change_direction isolates unrounded CTR gains or losses, while position_change_direction separates available average-position improvements from declines. min_absolute_click_change removes small raw click movements before bounded pagination without extra Google requests. observed_common_rows_movement summarizes raw gain/loss breadth and magnitudes across all matched rows before local filters and pagination, not property-wide totals.',
         inputSchema: {
           site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
           start_date_a: SEARCH_CONSOLE_DATE_SCHEMA.describe(
@@ -4847,7 +4847,7 @@ class GscMcpRuntime {
           end_date_b: SEARCH_CONSOLE_DATE_SCHEMA.describe(
             searchConsoleDateDescription('End date of Period B (previous, YYYY-MM-DD).'),
           ),
-          dimension: z.enum(['query', 'page', 'country', 'device']).default('query').describe('The dimension to compare performance for. Defaults to query.'),
+          dimension: z.enum(['query', 'page', 'country', 'device', 'brandedClassification']).default('query').describe('The dimension to compare performance for. Defaults to query. brandedClassification compares native BRANDED/NON_BRANDED categories for eligible top-level properties on Web, Image, Video or Search News-tab, with both windows starting on or after 2026-02-21 and no query filter. An absent category is not measured zero traffic.'),
           search_type: z
             .enum(['web', 'image', 'video', 'news', 'discover', 'googleNews', 'webMultimodal'])
             .default('web')
@@ -4920,6 +4920,14 @@ class GscMcpRuntime {
         const today = getSearchConsoleCalendarDate();
         assertDateNotInFuture(end_date_a, today, 'end_date_a');
         assertDateNotInFuture(end_date_b, today, 'end_date_b');
+        if (dimension === 'brandedClassification') {
+          if (search_type === 'discover' || search_type === 'googleNews' || search_type === 'webMultimodal') {
+            throw new Error('Search Analytics brandedClassification comparison requires a Web, Image, Video or Search News-tab search surface.');
+          }
+          if (start_date_a < '2026-02-21' || start_date_b < '2026-02-21') {
+            throw new Error('Search Analytics brandedClassification history begins on 2026-02-21; both comparison windows must start on or after that date.');
+          }
+        }
         // UTC-midnight anchors count calendar days, independent of Pacific DST changes.
         const inclusiveDays = (start: string, end: string) =>
           Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1;
@@ -5118,6 +5126,7 @@ class GscMcpRuntime {
           `period_a=${start_date_a}..${end_date_a}`,
           `period_b=${start_date_b}..${end_date_b}`,
           `dimension_filter_groups=${dimension_filter_groups?.length ?? 0}`,
+          ...(dimension === 'brandedClassification' ? ['Google-native branded classification is available only for eligible top-level properties with sufficient traffic; absent or unavailable categories are not measured zero traffic'] : []),
         ].join('; ');
         const payload = {
           site_url,

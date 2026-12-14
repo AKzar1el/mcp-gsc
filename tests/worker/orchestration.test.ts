@@ -10125,6 +10125,76 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('compares native branded categories in two scoped reads without imputing an absent category', async () => {
+    await saveUser(workerEnv, 'native-brand-compare-user', 'brand-compare@example.test', 'brand-compare-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'native-brand-compare-user', email: 'brand-compare@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const compare = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParse: (value: unknown) => { success: boolean } };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['analytics.compare'];
+    const filters = [{ groupType: 'and', filters: [{
+      dimension: 'page', operator: 'equals', expression: 'https://example.com/de/Guide/',
+    }], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date_a: '2026-06-08', end_date_a: '2026-06-14',
+      start_date_b: '2026-06-01', end_date_b: '2026-06-07',
+      dimension: 'brandedClassification', search_type: 'web', data_state: 'final',
+      dimension_filter_groups: filters,
+    };
+    expect(compare.inputSchema.safeParse(args).success).toBe(true);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'brand-compare-access', expires_in: 3600 });
+        if (url.endsWith('/searchAnalytics/query')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          const current = body.startDate === args.start_date_a;
+          return response({ rows: [
+            { keys: ['NON_BRANDED'], clicks: current ? 12 : 7, impressions: current ? 120 : 70, ctr: 0.1, position: 3 },
+            ...(current ? [{ keys: ['BRANDED'], clicks: 4, impressions: 20, ctr: 0.2, position: 2 }] : []),
+          ] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      await expect(compare.handler({ ...args, search_type: 'discover' })).rejects.toThrow(/brandedClassification.*search surface/i);
+      await expect(compare.handler({ ...args, start_date_b: '2026-02-20' })).rejects.toThrow(/brandedClassification.*2026-02-21/);
+      await expect(compare.handler({ ...args, dimension_filter_groups: [{ groupType: 'and', filters: [{
+        dimension: 'query', operator: 'contains', expression: 'brand',
+      }] }] })).rejects.toThrow(/brandedClassification.*query filter/);
+      expect(requests).toHaveLength(0);
+
+      const result = await compare.handler(args) as { structuredContent: {
+        comparisons: Array<{ key: string; diff: { clicks: number } }>;
+        observed_dimension_overlap: { comparable_count: number; period_a_only_samples: Array<{ key: string }> };
+        preliminary_data_possible: boolean;
+        comparison_note: string;
+      } };
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request).toMatchObject({ dimensions: ['brandedClassification'], type: 'web', dataState: 'final' });
+        expect(request.dimensionFilterGroups).toEqual(filters);
+      }
+      expect(result.structuredContent.comparisons.map(({ key, diff }) => ({ key, clicks: diff.clicks })))
+        .toEqual([{ key: 'NON_BRANDED', clicks: 5 }]);
+      expect(result.structuredContent.observed_dimension_overlap.comparable_count).toBe(1);
+      expect(result.structuredContent.observed_dimension_overlap.period_a_only_samples.map(({ key }) => key)).toEqual(['BRANDED']);
+      expect(result.structuredContent.preliminary_data_possible).toBe(false);
+      expect(result.structuredContent.comparison_note).toMatch(/eligible top-level.*not.*zero/i);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('applies the same Search Analytics segment and list filters to both comparison periods', async () => {
     await saveUser(
       workerEnv,

@@ -113,7 +113,7 @@
     },
     {
       "name": "analytics.compare",
-      "description": "Compare search performance across two date ranges."
+      "description": "Compare search performance across two date ranges, including eligible Google-native branded and non-branded categories."
     },
     {
       "name": "diagnostics.query_page_shift",
