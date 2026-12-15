@@ -992,6 +992,22 @@ const INDEXED_PAGES_OUTPUT_SCHEMA = {
     'Concrete aggregation observed on this nonempty provider response, when available. Not proof of exhaustive coverage.',
   ),
   result_page: RESULT_PAGE_OUTPUT_SCHEMA,
+  next_page_arguments: z.object({
+    site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
+    start_date: SEARCH_CONSOLE_DATE_SCHEMA,
+    end_date: SEARCH_CONSOLE_DATE_SCHEMA,
+    search_type: z.enum(['web', 'image', 'video', 'news', 'discover', 'googleNews', 'webMultimodal']),
+    page_contains: z.string().optional(),
+    page_url: EXACT_PAGE_URL_SCHEMA.optional(),
+    query_contains: z.string().optional(),
+    query: z.string().optional(),
+    country: z.string().optional(),
+    device: z.enum(['desktop', 'mobile', 'tablet']).optional(),
+    countries: z.array(z.string()).optional(),
+    devices: z.array(z.enum(['desktop', 'mobile', 'tablet'])).optional(),
+    row_limit: z.number().int().min(1).max(25000),
+    start_row: INDEXED_PAGES_START_ROW_SCHEMA,
+  }).optional().describe('Copyable indexing.list_pages arguments for a separately justified continuation; omitted for preliminary evidence or when no valid next offset exists.'),
 };
 
 const SEARCH_VISIBLE_PAGES_DESCRIPTION =
@@ -3018,7 +3034,7 @@ class GscMcpRuntime {
               '2. If authorized and quota permits, call indexing.list_pages once with the exact JSON fields above, row_limit=100 and start_row=0. Omit missing optional fields rather than inventing defaults; Web is the default surface and the tool derives its usual inclusive 30-day date range when a boundary is absent. Use page_url for one exact authorized landing page with Google-side case-sensitive page equals, not the broader page_contains substring; never combine those two. Use query for Google-side case-sensitive query equals, not the broader query_contains substring; never combine those two or change the query text. Google applies AND across page, supported text-query and searcher dimensions, OR within selected countries/devices. Never combine singular and plural selectors or split a combined segment into multiple Google requests. Searcher country is not the language of a URL section.',
               '3. Report returned page URLs with observed clicks, impressions, CTR and nullable average position (null is not rank zero). Non-Web observations describe only their selected Search surface. Combined countries or devices describe one combined segment, not separate per-country or per-device attribution. Discover, Google News and webMultimodal do not expose text-query filters: never invent queries for those surfaces. Missing rows are not measured zero traffic; anonymized queries and limited source rows may be absent. This is Search performance visibility, not index coverage or a complete list of indexed pages.',
               'Check preliminary_data_possible on every returned page, including empty results, even though the read uses the finalized default. If true, label the returned observations provisional, preserve any provider metadata, withhold settled visibility conclusions and stop before pagination or optional URL Inspection. Recheck the same scope after data finalizes; do not combine preliminary rows with independently finalized evidence.',
-              '4. When result_page.has_more is true, show next_start_row and offer a separately authorized follow-up page with the returned site_url, resolved start_date and end_date, and identical surface and filters. Pass both returned date boundaries explicitly even if omitted initially; otherwise defaults can shift between requests. Do not automatically exhaust pages, change scope or claim complete coverage. Every requested page consumes the normal read quota.',
+              '4. When result_page.has_more is true and evidence is not preliminary, show next_start_row and offer a separately authorized follow-up page. Reuse next_page_arguments exactly when present. For older servers without that field, pass the returned site_url, resolved start_date and end_date, and identical surface, filters and row_limit explicitly. Otherwise defaults can shift between requests. Do not automatically exhaust pages, change scope or claim complete coverage. Every requested page consumes the normal read quota.',
               '5. Recommend urls.inspect only if a specific observed or independently supplied exact URL warrants a separate Google-indexed-state check and URL Inspection budget/permission is explicitly verified; never infer index status from this result.',
               'Never call indexing.request, indexing.remove, sitemap writes or other mutations. Retrieving this prompt performs no Google API request; executing the suggested reads does.',
             ].join('\n'),
@@ -4912,6 +4928,16 @@ class GscMcpRuntime {
 
         const mode = response.responseAggregationType;
         const preliminaryDataPossible = preliminaryAnalyticsDataPossible('final', endDate, earliestIncompleteAnalyticsDate(response.metadata));
+        const selectedScope = {
+          ...(page_contains ? { page_contains } : {}),
+          ...(page_url ? { page_url } : {}),
+          ...(query_contains ? { query_contains } : {}),
+          ...(query !== undefined ? { query } : {}),
+          ...(country ? { country: country.toUpperCase() } : {}),
+          ...(device ? { device } : {}),
+          ...(selectedCountries ? { countries: selectedCountries } : {}),
+          ...(devices ? { devices } : {}),
+        };
         const payload = {
           site_url,
           start_date: startDate,
@@ -4920,18 +4946,19 @@ class GscMcpRuntime {
           ...(response.metadata !== undefined ? { metadata: response.metadata } : {}),
           pages: bounded.items,
           page_contains: page_contains ?? null,
-          ...(page_url ? { page_url } : {}),
           query_contains: query_contains ?? null,
-          ...(query !== undefined ? { query } : {}),
+          ...selectedScope,
           ...(search_type !== 'web' ? { search_type } : {}),
-          ...(country ? { country: country.toUpperCase() } : {}),
-          ...(device ? { device } : {}),
-          ...(selectedCountries ? { countries: selectedCountries } : {}),
-          ...(devices ? { devices } : {}),
           ...(response.rows.length > 0 && (mode === 'byPage' || mode === 'byProperty' || mode === 'byNewsShowcasePanel')
             ? { response_aggregation_type: mode }
             : {}),
           result_page: bounded.resultPage,
+          ...(!preliminaryDataPossible && bounded.resultPage.has_more && bounded.resultPage.next_start_row !== undefined ? {
+            next_page_arguments: {
+              site_url, start_date: startDate, end_date: endDate, search_type,
+              ...selectedScope, row_limit, start_row: bounded.resultPage.next_start_row,
+            },
+          } : {}),
           note: SEARCH_VISIBLE_PAGES_NOTE
             + (page_contains ? ` Results are scoped to URLs containing ${JSON.stringify(page_contains)}.` : '')
             + (page_url ? ` Results are scoped to the exact page ${JSON.stringify(page_url)} using Google's case-sensitive page equals filter, not sibling URLs.` : '')

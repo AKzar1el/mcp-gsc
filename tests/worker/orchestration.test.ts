@@ -199,6 +199,7 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('"device":"mobile"');
       expect(guidance).toContain('"end_date":"2026-11-10"');
       expect(guidance).toContain('result_page.has_more');
+      expect(guidance).toContain('Reuse next_page_arguments exactly when present');
       expect(guidance).toContain('resolved start_date and end_date');
       expect(guidance).toContain('preliminary_data_possible');
       expect(guidance).toContain('stop before pagination or optional URL Inspection');
@@ -9705,13 +9706,17 @@ describe('Worker orchestration', () => {
           return response({ rows: scenario.rows, metadata: { firstIncompleteDate: scenario.boundary } });
         };
         const result = await registered['indexing.list_pages'].handler({
-          site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', row_limit: 10, start_row: 0,
+          site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', row_limit: 1, start_row: 0,
         }) as { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
         expect(result.structuredContent).toMatchObject({
           preliminary_data_possible: scenario.preliminary,
           metadata: { first_incomplete_date: scenario.boundary },
         });
         expect(result.structuredContent.pages).toHaveLength(scenario.rows.length);
+        expect(result.structuredContent).not.toHaveProperty('next_page_arguments');
+        if (scenario.rows.length === 1) {
+          expect(result.structuredContent.result_page).toMatchObject({ has_more: true, next_start_row: 1 });
+        }
         expect(String(result.structuredContent.note).includes('Preliminary Search Console metrics')).toBe(scenario.preliminary);
         expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
       }
@@ -9744,31 +9749,34 @@ describe('Worker orchestration', () => {
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           requests.push(body);
           return response({ rows: body.startRow === 0 ? [{
-            keys: ['https://example.com/de/guide/'], clicks: 2, impressions: 40, ctr: 0.05, position: 8,
+            keys: ['https://example.com/de/Guide/'], clicks: 2, impressions: 40, ctr: 0.05, position: 8,
           }] : [] });
         }
         throw new Error(`Unexpected outbound request: ${url}`);
       };
-      const scope = { site_url: 'sc-domain:example.com', query: 'Technical SEO', search_type: 'image', country: 'deu', row_limit: 1 };
+      const scope = { site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/Guide/', query: 'Technical SEO', search_type: 'image', country: 'deu', devices: ['desktop', 'mobile'], row_limit: 1 };
       type PageResult = { content: Array<{ text: string }>; structuredContent: {
         site_url: string; start_date: string; end_date: string;
         result_page: { has_more: boolean; next_start_row?: number };
+        next_page_arguments?: Record<string, unknown>;
       } };
       const first = await registered['indexing.list_pages'].handler(scope) as PageResult;
       expect(first.structuredContent).toMatchObject({
         site_url: scope.site_url, start_date: '2026-10-23', end_date: '2026-11-21',
         result_page: { has_more: true, next_start_row: 1 },
       });
+      expect(first.structuredContent.next_page_arguments).toEqual({
+        ...scope, country: 'DEU', start_date: '2026-10-23', end_date: '2026-11-21', start_row: 1,
+      });
       expect(JSON.parse(first.content[0].text)).toEqual(first.structuredContent);
       vi.setSystemTime(new Date('2026-11-25T08:01:00Z'));
-      const { site_url, start_date, end_date, result_page } = first.structuredContent;
-      const next = await registered['indexing.list_pages'].handler({
-        ...scope, site_url, start_date, end_date, start_row: result_page.next_start_row,
-      }) as PageResult;
+      const { site_url, start_date, end_date, next_page_arguments } = first.structuredContent;
+      const next = await registered['indexing.list_pages'].handler(next_page_arguments!) as PageResult;
       expect(requests).toHaveLength(2);
       expect(requests[0]).toMatchObject({ startDate: '2026-10-23', endDate: '2026-11-21', startRow: 0 });
       expect(requests[1]).toEqual({ ...requests[0], startRow: 1 });
       expect(next.structuredContent).toMatchObject({ site_url, start_date, end_date, result_page: { has_more: false } });
+      expect(next.structuredContent).not.toHaveProperty('next_page_arguments');
     } finally {
       globalThis.fetch = originalFetch;
       vi.useRealTimers();
