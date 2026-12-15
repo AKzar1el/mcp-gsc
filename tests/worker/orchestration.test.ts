@@ -15,6 +15,7 @@ import {
   GSC_ACCESS_REVOKED_MESSAGE,
   GOOGLE_TOKEN_URL,
   GOOGLE_USERINFO_URL,
+  type SitemapEntry,
 } from '../../src/google';
 import { getDecryptedRefreshToken, getUser, saveUser } from '../../src/storage';
 
@@ -2213,6 +2214,8 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('sitemaps.list');
       expect(guidance).toContain('sitemaps.get');
       expect(guidance).toContain('review_filter=needs_review');
+      expect(guidance).toContain('review_filter=unknown_fields instead of needs_review');
+      expect(guidance).toContain('with_unknown_fields counts unique feeds');
       expect(guidance).toContain('sort_order=review_priority');
       expect(guidance).toContain('do not sum the repeated health_summary');
       expect(guidance).toContain('result_page.next_start_row');
@@ -3941,7 +3944,7 @@ describe('Worker orchestration', () => {
       }>;
     })._registeredTools['sitemaps.list'].handler;
     const downloaded = '2026-09-14T08:30:00Z';
-    const sitemap = [
+    const sitemap: SitemapEntry[] = [
       { path: 'https://example.com/z.xml', errors: '0', warnings: '0', isPending: false, lastDownloaded: downloaded },
       { path: 'https://example.com/d.xml', errors: null, warnings: null, isPending: null, lastDownloaded: null },
       { path: 'https://example.com/c.xml', errors: '0', warnings: '2', isPending: false, lastDownloaded: downloaded },
@@ -3963,6 +3966,7 @@ describe('Worker orchestration', () => {
       expect(first.health_summary).toMatchObject({
         entries: 5, needs_review: 3, with_errors: 1, with_warnings: 2, pending: 1,
         error_count_unknown: 1, warning_count_unknown: 1, pending_unknown: 1, download_time_unknown: 1,
+        with_unknown_fields: 1,
       });
       const second = (await handler({ ...args, review_filter: 'needs_review', start_row: 1, limit: 2 })).structuredContent;
       expect(second.sitemaps.map(row => row.path)).toEqual(['https://example.com/c.xml', 'https://example.com/d.xml']);
@@ -3998,6 +4002,24 @@ describe('Worker orchestration', () => {
       expect(pathOrdered.sitemaps.map(row => row.path)).toEqual(['c', 'd'].map(path => `https://example.com/${path}.xml`));
       expect(pathOrdered.health_summary).toEqual(priority.health_summary);
       expect(fetchMock).toHaveBeenCalledTimes(10);
+      // An omitted error count is not a reported issue, even with a known download.
+      sitemap.push(
+        { path: 'https://example.com/f.xml', warnings: '0', isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/g.xml', errors: '0', warnings: null, isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/h.xml', errors: '0', warnings: '0', lastDownloaded: downloaded },
+        { path: 'https://example.com/i.xml', errors: '0', warnings: '0', isPending: false },
+      );
+      const gapArgs = { ...args, review_filter: 'unknown_fields', limit: 1 };
+      const gaps = (await handler(gapArgs)).structuredContent;
+      expect(gaps.review_filter).toBe('unknown_fields');
+      expect(gaps.sitemaps.map(row => row.path)).toEqual(['https://example.com/d.xml']);
+      expect(gaps.result_page).toMatchObject({ total_count: 5, next_start_row: 1 });
+      expect(gaps.health_summary).toMatchObject({ entries: 11, needs_review: 6, with_unknown_fields: 5, error_count_unknown: 2, warning_count_unknown: 2, pending_unknown: 2, download_time_unknown: 2 });
+      const nextGap = (await handler({ ...gapArgs, start_row: 1, limit: 4 })).structuredContent;
+      expect(nextGap.sitemaps.map(row => row.path)).toEqual(['f', 'g', 'h', 'i'].map(path => `https://example.com/${path}.xml`));
+      expect(nextGap.result_page).toMatchObject({ total_count: 5, has_more: false });
+      expect(nextGap.health_summary).toEqual(gaps.health_summary);
+      expect(fetchMock).toHaveBeenCalledTimes(12);
     } finally {
       globalThis.fetch = originalFetch;
     }

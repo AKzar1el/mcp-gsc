@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Locate sitemap entries with missing provider health fields via the opt-in `unknown_fields` review filter and a deduplicated full-collection count; preserve existing observed-issue selection and Google read quotas.
 - Give direct-tool clients of the bundled indexing-triage Agent Skill a scoped Search-visible page discovery workflow with a copyable request, pinned opt-in continuation, provisional-data stop conditions and separately justified URL Inspection; no new API calls, OAuth scopes or tools.
 - Return copyable Search-visible page continuation arguments with pinned dates, exact scope and row limit; omit them for provisional data or terminal results, without additional Google reads.
 - Accept explicit quick-win selection criteria in the guided MCP prompt and echo the effective impression and average-position thresholds in structured results, so saved or paginated reviews preserve their selection rules without extra Google requests.
