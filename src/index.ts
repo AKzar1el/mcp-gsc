@@ -1114,6 +1114,11 @@ const WEEKLY_AGGREGATE_METRICS_SCHEMA = z.object({
   position: z.number().nullable().describe('Observed average position; null when unavailable.'),
 });
 
+const WEEKLY_ONE_SIDED_PAGE_SCHEMA = z.object({
+  count: z.number().int().nonnegative(),
+  examples: z.array(z.object({ page: z.string(), clicks: z.number(), impressions: z.number() })).max(3),
+}).describe('Unique exact pages returned in only this bounded sample; other-period metrics are unknown. Examples are impression-ranked, not evidence of new or lost traffic.');
+
 const WEEKLY_DIGEST_OUTPUT_SCHEMA = {
   markdown: z.string(),
   scope: z.object({
@@ -1135,6 +1140,22 @@ const WEEKLY_DIGEST_OUTPUT_SCHEMA = {
       position_delta: z.number().nullable(),
     }).nullable().describe('Current minus previous; only available for finalized_comparison. CTR change is in percentage points; a negative position delta is an improvement in observed average position, not a live rank.'),
   }),
+  page_movement_evidence: z.object({
+    current_identified_page_count: z.number().int().nonnegative(),
+    previous_identified_page_count: z.number().int().nonnegative(),
+    matched_page_count: z.number().int().nonnegative(),
+    selected_movers: z.array(z.object({
+      page: z.string(),
+      previous_clicks: z.number(),
+      current_clicks: z.number(),
+      clicks_delta: z.number(),
+      previous_impressions: z.number(),
+      current_impressions: z.number(),
+      impressions_delta: z.number(),
+    })).max(8).describe('Up to two largest gains and losses per metric, deduplicated across exact matched pages; deltas are current minus previous.'),
+    current_only: WEEKLY_ONE_SIDED_PAGE_SCHEMA,
+    previous_only: WEEKLY_ONE_SIDED_PAGE_SCHEMA,
+  }).nullable().describe('Opt-in bounded finalized landing-page comparison, or null when not requested or withheld for finality, missing aggregates or conflicting page aggregation. Not exhaustive or causal evidence.'),
 };
 
 function toolResponse<T extends Record<string, unknown>>(

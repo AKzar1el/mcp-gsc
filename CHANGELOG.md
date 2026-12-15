@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Expose structured opt-in weekly landing-page movement, including exact matched-page counts, signed selected click/impression changes and bounded one-sided observations; preserve the existing Markdown, finality guards and Google read quotas.
 - Give direct-tool clients of the bundled search-opportunities Agent Skill the native structured Search appearance comparison, with matched-scope compatibility arguments only for older servers and unchanged read-only quota boundaries.
 - Group observed batch URL Inspection robots.txt and meta-tag/HTTP-header noindex evidence by original result positions, separately from indexed verdicts and unknown states, with no extra Google reads.
 - Expose the exact observed daily impressions supporting each incident timeline change-point candidate, with explicit window-start versus actual-onset guidance and unchanged Google read quotas.

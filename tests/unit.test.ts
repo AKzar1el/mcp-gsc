@@ -289,7 +289,7 @@ test('weekly digest reserves three preliminary or five finalized upstream reques
 });
 
 test('opt-in weekly page movement compares only exact unique returned pages with identical scope', async () => {
-  const { generateWeeklyDigest } = await import('../src/digest');
+  const { generateWeeklyDigestReport } = await import('../src/digest');
   const page = (path: string, clicks: number, impressions: number) => ({
     keys: [`https://example.com/${path}`], clicks, impressions, ctr: clicks / impressions, position: 8,
   });
@@ -316,7 +316,7 @@ test('opt-in weekly page movement compares only exact unique returned pages with
         }
         return json(200, { rows: [{ keys: body.dimensions.length ? ['example query'] : [], clicks: 30, impressions: 300, ctr: 0.1, position: 8 }] });
       },
-      () => generateWeeklyDigest(
+      () => generateWeeklyDigestReport(
         { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
         'sc-domain:example.com', '2026-09-20', undefined, scenario === 'preliminary' ? '2026-09-20' : '2026-09-24',
         '/de/', 'image', 'mobile', undefined, undefined, undefined, undefined, undefined, undefined, true,
@@ -326,9 +326,11 @@ test('opt-in weekly page movement compares only exact unique returned pages with
       await assert.rejects(run, /duplicate dimension tuple/);
       continue;
     }
-    const { result: report, calls } = await run;
+    const { result, calls } = await run;
+    const report = result.markdown;
     assert.equal(calls.length, scenario === 'preliminary' ? 3 : 6);
     if (scenario === 'incomplete' || scenario === 'preliminary') {
+      assert.equal(result.page_movement_evidence, null);
       assert.doesNotMatch(report, /## Observed landing-page movement/);
       assert.match(report, /No week-over-week comparisons/);
       continue;
@@ -336,11 +338,17 @@ test('opt-in weekly page movement compares only exact unique returned pages with
     const movement = report.split('## Observed landing-page movement')[1]?.split('## What to do this week')[0];
     assert.ok(movement);
     if (scenario === 'aggregation') {
+      assert.equal(result.page_movement_evidence, null);
       assert.match(movement, /Page movement withheld: Google reported inconsistent response aggregation/);
       assert.doesNotMatch(movement, /de\/loss|de\/gain/);
       continue;
     }
     if (scenario === 'disjoint') {
+      assert.equal(result.page_movement_evidence?.matched_page_count, 0);
+      assert.deepEqual(result.page_movement_evidence?.selected_movers, []);
+      assert.equal(result.page_movement_evidence?.current_only.count, 4);
+      assert.equal(result.page_movement_evidence?.current_only.examples.length, 3);
+      assert.equal(result.page_movement_evidence?.previous_only.count, 1);
       assert.match(movement, /0 exact pages observed in both/);
       assert.match(movement, /No comparable exact page rows were returned/);
       assert.match(movement, /Current week only \(4 exact pages\)/);
@@ -351,6 +359,23 @@ test('opt-in weekly page movement compares only exact unique returned pages with
       continue;
     }
     assert.match(movement, /2 exact pages observed in both/);
+    assert.deepEqual(result.page_movement_evidence, {
+      current_identified_page_count: 4,
+      previous_identified_page_count: 4,
+      matched_page_count: 2,
+      selected_movers: [
+        { page: 'https://example.com/de/loss', previous_clicks: 20, current_clicks: 5, clicks_delta: -15, previous_impressions: 100, current_impressions: 50, impressions_delta: -50 },
+        { page: 'https://example.com/de/gain', previous_clicks: 0, current_clicks: 2, clicks_delta: 2, previous_impressions: 20, current_impressions: 200, impressions_delta: 180 },
+      ],
+      current_only: { count: 2, examples: [
+        { page: 'https://example.com/de/different', clicks: 10, impressions: 100 },
+        { page: 'https://example.com/de/new-only', clicks: 30, impressions: 100 },
+      ] },
+      previous_only: { count: 2, examples: [
+        { page: 'https://example.com/de/Different', clicks: 30, impressions: 100 },
+        { page: 'https://example.com/de/old-only', clicks: 40, impressions: 100 },
+      ] },
+    });
     assert.match(movement, /de\/loss[^\n]*20.*5.*-15 clicks/);
     assert.match(movement, /de\/gain[^\n]*20.*200.*\+180 impressions/);
     const [matchedMovement, oneSided] = movement.split('### Pages observed in only one weekly sample');
