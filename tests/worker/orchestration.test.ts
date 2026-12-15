@@ -10604,7 +10604,19 @@ describe('Worker orchestration', () => {
         site_url: 'sc-domain:example.com',
         data_state: 'final',
         preliminary_data_possible: false,
+        scope: {
+          site_url: 'sc-domain:example.com',
+          dimension: 'query',
+          search_type: 'image',
+          data_state: 'final',
+          period_a: { start_date: '2026-09-01', end_date: '2026-09-07' },
+          period_b: { start_date: '2026-08-25', end_date: '2026-08-31' },
+          sort_by: 'absolute_click_change',
+          dimension_filter_group_count: 1,
+          filter_expressions_omitted: true,
+        },
       });
+      expect(JSON.stringify(result.structuredContent)).not.toContain('example|brand');
       expect(result.structuredContent.comparisons.map((item) => item.key)).toEqual(['example query']);
       expect(result.structuredContent.observed_common_rows_movement).toMatchObject({
         basis: 'raw_period_totals',
@@ -10778,6 +10790,17 @@ describe('Worker orchestration', () => {
       }) as ComparisonResult;
       expect(secondPage.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw winner']);
+      expect(secondPage.structuredContent).toMatchObject({
+        scope: {
+          site_url: args.site_url,
+          dimension: 'query', search_type: 'web', data_state: 'final',
+          period_a: { start_date: args.start_date_a, end_date: args.end_date_a },
+          period_b: { start_date: args.start_date_b, end_date: args.end_date_b },
+          sort_by: 'absolute_daily_click_change',
+          dimension_filter_group_count: 0,
+          filter_expressions_omitted: true,
+        },
+      });
       expect(secondPage.structuredContent.observed_common_rows_movement).toEqual(movement);
       expect(requests).toHaveLength(6);
       expect(requests.map((request) => request.startRow ?? 0)).toEqual([0, 0, 0, 0, 0, 0]);

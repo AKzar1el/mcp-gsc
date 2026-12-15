@@ -1039,6 +1039,17 @@ const PERFORMANCE_COMPARISON_OUTPUT_SCHEMA = {
   site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA.describe(
     'The exact Search Console property requested for both comparison periods.',
   ),
+  scope: z.object({
+    site_url: SEARCH_CONSOLE_PROPERTY_SCHEMA,
+    dimension: z.enum(['query', 'page', 'country', 'device', 'brandedClassification', 'searchAppearance']),
+    search_type: z.enum(['web', 'image', 'video', 'news', 'discover', 'googleNews', 'webMultimodal']),
+    data_state: z.enum(['all', 'final']).describe('Requested data state, not independent proof of finality.'),
+    period_a: z.object({ start_date: SEARCH_CONSOLE_DATE_SCHEMA, end_date: SEARCH_CONSOLE_DATE_SCHEMA }),
+    period_b: z.object({ start_date: SEARCH_CONSOLE_DATE_SCHEMA, end_date: SEARCH_CONSOLE_DATE_SCHEMA }),
+    sort_by: z.enum(['absolute_click_change', 'absolute_daily_click_change', 'absolute_click_percentage_change', 'absolute_impression_change', 'absolute_daily_impression_change', 'absolute_ctr_change', 'absolute_position_change']),
+    dimension_filter_group_count: z.number().int().nonnegative(),
+    filter_expressions_omitted: z.literal(true),
+  }).describe('Structured comparison provenance for saved reports. Filter expressions are deliberately omitted; a group count cannot establish identical segment scope or reconstruct a follow-up request. Retain the original authorized filters separately.'),
   comparison_scope: z.literal('common_returned_rows_only'),
   comparison_note: z.string(),
   click_change_direction: z.enum(['all', 'gain', 'loss']).describe(
@@ -5297,6 +5308,17 @@ class GscMcpRuntime {
         ].join('; ');
         const payload = {
           site_url,
+          scope: {
+            site_url,
+            dimension: dimension ?? 'query',
+            search_type: search_type ?? 'web',
+            data_state: data_state ?? 'final',
+            period_a: { start_date: start_date_a, end_date: end_date_a },
+            period_b: { start_date: start_date_b, end_date: end_date_b },
+            sort_by,
+            dimension_filter_group_count: dimension_filter_groups?.length ?? 0,
+            filter_expressions_omitted: true as const,
+          },
           comparison_scope: 'common_returned_rows_only' as const,
           comparison_note: `${COMMON_RETURNED_ROWS_COMPARISON_NOTE} Scope: ${comparisonScopeNote}. Filter groups, if present, are applied equally to both periods.${appearanceOverlapNote} Click and impression direction filters independently use ${dailyBasis ? 'daily-average' : 'raw'} differences before pagination, regardless of the ranking metric; both must match if set, and ties are excluded from gain/loss. The optional impression floor requires observations in both periods before pagination. The optional baseline-click floor requires observed period B clicks and does not infer missing data. The optional absolute click-change floor uses raw observed A-minus-B click counts regardless of daily ranking and never assumes missing rows are zero.${sort_by === 'absolute_click_percentage_change' ? ' Relative click movement ranks by the absolute unrounded (period A clicks - period B clicks) / period B clicks, requiring positive baseline clicks in period B; zero-click baselines are excluded rather than called infinite growth, and small baselines can exaggerate percentage changes.' : ''}${sort_by === 'absolute_ctr_change' ? ' CTR movement ranks by unrounded period CTR fractions (percentage-point difference), excluding rows with zero observed impressions in either period; displayed CTR differences remain rounded.' : ''}${sort_by === 'absolute_position_change' ? ' Average-position movement ranks by unrounded period averages for keys with recorded positions and positive impressions in both periods; the displayed position difference remains rounded. This is not a live ranking or proof of a ranking change for the page.' : ''}${ctr_change_direction !== 'all' ? ' CTR direction uses unrounded period fractions and requires positive observed impressions in both periods, independent of the selected ranking and raw/daily time basis; CTR ties are excluded.' : ''}${position_change_direction !== 'all' ? ' Lower average position in period A than period B is an improvement; a higher average position is a decline. Direction uses unrounded averages, requires recorded positions and positive impressions in both periods, and excludes ties before pagination. This is not a verified live ranking change.' : ''}${sort_by.includes('impression_change') ? ' Impression-based ranking reveals observed visibility movement even when clicks do not move; impressions do not establish live ranking changes.' : ''}${search_type === 'discover' || search_type === 'googleNews' ? ' Average position is not supported for this surface and is null, not zero or a live ranking.' : ''}`,
           click_change_direction,
