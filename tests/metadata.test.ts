@@ -196,6 +196,31 @@ test('indexing triage skill cross-checks exact-page visibility with matched fina
   assert.match(source, /call `urls.inspect` once with the same `site_url` and `inspection_url` equal to the exact page URL/);
 });
 
+test('indexing triage skill exposes bounded direct Search-visible page discovery', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  const section = source.split('## Discover Search-visible pages')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a Search-visible page workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'skill must provide copyable discovery arguments');
+  assert.deepEqual(JSON.parse(example[1]), {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14',
+    search_type: 'web', page_contains: '/de/', query: 'Technical SEO',
+    countries: ['DEU', 'AUT'], device: 'mobile',
+    row_limit: 100, start_row: 0,
+  });
+  assert.ok(indexSource.includes("'gsc-search-visible-pages-review'"));
+  assert.ok(indexSource.includes("'indexing.list_pages'"));
+  for (const safeguard of [
+    'sites.get', 'preliminary_data_possible', 'next_page_arguments',
+    'result_page.next_start_row', 'resolved start_date and end_date',
+    'separately authorized', 'not index coverage', 'not measured zero',
+    'urls.inspect', 'Never call Search Console write tools',
+  ]) {
+    assert.ok(section.includes(safeguard), `discovery skill lost safeguard: ${safeguard}`);
+  }
+});
+
 test('weekly review skill maps exact and plural digest scope into the analytics filter contract', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
   const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
