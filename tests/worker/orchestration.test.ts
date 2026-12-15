@@ -3232,6 +3232,9 @@ describe('Worker orchestration', () => {
         expect(text).toContain(expected);
       }
       expect(text).toContain('insights.quick_wins');
+      expect(text).toContain('"min_impressions":100');
+      expect(text).toContain('"min_position":8');
+      expect(text).toContain('"max_position":20');
       expect(text).toContain('insights.page_queries');
       expect(text).toContain('preliminary_data_possible');
       expect(text).toContain('withhold candidate prioritization and action recommendations');
@@ -3270,11 +3273,27 @@ describe('Worker orchestration', () => {
         query_contains: 'technical seo',
         countries: 'deu,usa',
         devices: '["desktop","mobile"]',
+        min_impressions: '250',
+        min_position: '3.5',
+        max_position: '12',
+        max_ctr: '0.02',
       });
       expect(parsed.success).toBe(true);
       const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
       expect(guidance).toContain('"countries":["DEU","USA"]');
       expect(guidance).toContain('"devices":["DESKTOP","MOBILE"]');
+      expect(guidance).toContain('"min_impressions":250');
+      expect(guidance).toContain('"min_position":3.5');
+      expect(guidance).toContain('"max_position":12');
+      expect(guidance).toContain('"max_ctr":0.02');
+      await expect(prompt.handler({ ...parsed.data!, min_position: '13' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data!, max_ctr: '2' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data!, min_impressions: '1.5' })).rejects.toThrow();
+      for (const invalid of ['', '2%', 'NaN']) {
+        expect((await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28', max_ctr: invalid,
+        })).success).toBe(false);
+      }
       expect(guidance).toContain('insights.quick_wins once');
       expect(guidance).toContain('analytics.query');
       expect(guidance).toContain('filterLists');
@@ -7682,10 +7701,11 @@ describe('Worker orchestration', () => {
       };
       const args = {
         site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
-        min_impressions: 100, min_position: 8, max_position: 20, max_ctr: 0.02, limit: 1, start_row: 0,
+        min_impressions: 120, min_position: 11, max_position: 12, max_ctr: 0.02, limit: 1, start_row: 0,
       };
       const ordinary = await registered['insights.quick_wins'].handler(args) as { structuredContent: Record<string, unknown> };
       expect(ordinary.structuredContent).not.toHaveProperty('page_summary');
+      expect(ordinary.structuredContent).toMatchObject({ min_impressions: 120, min_position: 11, max_position: 12, max_ctr: 0.02 });
       const first = await registered['insights.quick_wins'].handler({ ...args, include_page_summary: true }) as {
         structuredContent: { page_summary: { pages: unknown[] }; quick_wins: unknown[] };
       };

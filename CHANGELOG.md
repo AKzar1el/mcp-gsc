@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Accept explicit quick-win selection criteria in the guided MCP prompt and echo the effective impression and average-position thresholds in structured results, so saved or paginated reviews preserve their selection rules without extra Google requests.
 - Expose opt-in landing-page movement in the weekly client-report prompt and reuse structured digest scope and evidence before spending additional read quota; prompt retrieval still makes no Google requests.
 - Expose structured opt-in weekly landing-page movement, including exact matched-page counts, signed selected click/impression changes and bounded one-sided observations; preserve the existing Markdown, finality guards and Google read quotas.
 - Give direct-tool clients of the bundled search-opportunities Agent Skill the native structured Search appearance comparison, with matched-scope compatibility arguments only for older servers and unchanged read-only quota boundaries.
