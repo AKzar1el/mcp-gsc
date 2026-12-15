@@ -2087,7 +2087,7 @@ describe('Worker orchestration', () => {
     try {
       const result = await prompts['gsc-index-batch-review'].handler({ site_url, inspection_urls });
       const guidance = result.messages[0].content.text;
-      expect(guidance).toContain(JSON.stringify({ site_url, inspection_urls }));
+      expect(guidance).toContain(JSON.stringify({ site_url, inspection_urls, language_code: 'en-US' }));
       expect(guidance).toContain('urls.inspect_many');
       expect(guidance).toContain('20');
       expect(guidance).toContain('per-URL');
@@ -2124,6 +2124,45 @@ describe('Worker orchestration', () => {
         site_url,
         inspection_urls: [inspection_urls[0]],
       })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves the selected URL Inspection language across guided inspection workflows', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const site_url = 'sc-domain:example.com';
+    const inspection_url = 'https://example.com/De/Tool/';
+    const inspection_urls = [inspection_url, 'https://example.com/sl/'];
+    const cases = [
+      { name: 'gsc-index-status-triage', args: { site_url, inspection_url }, expected: { site_url, inspection_url } },
+      { name: 'gsc-index-batch-review', args: { site_url, inspection_urls: inspection_urls.join('\n') }, expected: { site_url, inspection_urls } },
+      { name: 'gsc-url-index-visibility-review', args: { site_url, page_url: inspection_url, end_date: '2026-11-10', country: 'AUT', search_type: 'image' }, expected: { site_url, inspection_url } },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const { name, args, expected } of cases) {
+        const prompt = prompts[name];
+        for (const language_code of ['de-CH', 'sl-SI', undefined]) {
+          const parsed = await prompt.argsSchema.safeParseAsync({ ...args, ...(language_code === undefined ? {} : { language_code }) });
+          expect(parsed.success, name).toBe(true);
+          const selected = language_code ?? 'en-US';
+          expect(parsed.data?.language_code, name).toBe(selected);
+          const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+          expect(guidance, name).toContain(JSON.stringify({ ...expected, language_code: selected }));
+          expect(guidance, name).toContain('translatable strings');
+        }
+        for (const language_code of ['en_US', '', 'not a tag']) {
+          expect((await prompt.argsSchema.safeParseAsync({ ...args, language_code })).success, name).toBe(false);
+        }
+      }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
