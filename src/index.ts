@@ -304,7 +304,7 @@ function sitePermissionState(permissionLevel: string): {
 const SITEMAP_PROVIDER_NOTE =
   "Google's lastSubmitted is the time the sitemap was submitted to Search Console; it is not the sitemap file's generation, deployment, or last-modified time. lastDownloaded is the time Google last downloaded the sitemap; it is not a page crawl or indexing timestamp.";
 
-const SITEMAP_REVIEW_FILTER_SCHEMA = z.enum(['all', 'needs_review', 'errors', 'warnings', 'pending', 'missing_download']);
+const SITEMAP_REVIEW_FILTER_SCHEMA = z.enum(['all', 'needs_review', 'errors', 'warnings', 'pending', 'missing_download', 'unknown_fields']);
 const SITEMAP_SORT_ORDER_SCHEMA = z.enum(['path', 'review_priority']);
 
 function sitemapReviewSignals(entry: SitemapEntry) {
@@ -331,6 +331,7 @@ const SITEMAP_HEALTH_SUMMARY_SCHEMA = z.object({
   warning_count_unknown: z.number().int().nonnegative(),
   pending_unknown: z.number().int().nonnegative(),
   download_time_unknown: z.number().int().nonnegative(),
+  with_unknown_fields: z.number().int().nonnegative().describe('Unique entries missing at least one of errors, warnings, pending status or last download time.'),
   scope_note: z.string(),
 });
 
@@ -345,11 +346,13 @@ function reviewSitemaps(entries: SitemapEntry[], filter: z.infer<typeof SITEMAP_
     warning_count_unknown: 0,
     pending_unknown: 0,
     download_time_unknown: 0,
-    scope_note: 'Counts describe the entire sitemap collection returned by Google for the requested property and optional sitemap index, before local filtering and pagination. Signals can overlap; needs_review counts each matching entry once. Missing fields are unknown, not zero. Each call recomputes this summary; do not sum summaries across pages. These are sitemap observations, not page indexing evidence.',
+    with_unknown_fields: 0,
+    scope_note: 'Counts describe the entire sitemap collection returned by Google for the requested property and optional sitemap index, before local filtering and pagination. Signals can overlap; needs_review and with_unknown_fields each count matching entries once. Missing fields are unknown, not zero. Each call recomputes this summary; do not sum summaries across pages. These are sitemap observations, not page indexing evidence.',
   };
   const items = entries.filter(entry => {
     const { errors, warnings, pending, missingDownload } = sitemapReviewSignals(entry);
     const needsReview = errors || warnings || pending || missingDownload;
+    const unknownFields = entry.errors == null || entry.warnings == null || entry.isPending == null || missingDownload;
     if (errors) summary.with_errors++;
     if (warnings) summary.with_warnings++;
     if (pending) summary.pending++;
@@ -357,12 +360,14 @@ function reviewSitemaps(entries: SitemapEntry[], filter: z.infer<typeof SITEMAP_
     if (entry.warnings == null) summary.warning_count_unknown++;
     if (entry.isPending == null) summary.pending_unknown++;
     if (missingDownload) summary.download_time_unknown++;
+    if (unknownFields) summary.with_unknown_fields++;
     if (needsReview) summary.needs_review++;
     switch (filter) {
       case 'errors': return errors;
       case 'warnings': return warnings;
       case 'pending': return pending;
       case 'missing_download': return missingDownload;
+      case 'unknown_fields': return unknownFields;
       case 'needs_review': return needsReview;
       default: return true;
     }
@@ -1474,7 +1479,7 @@ const TOOL_CATALOG = [
   {
     name: 'sitemaps.list',
     description:
-      'List submitted sitemaps for a property with bounded, deterministic pagination using start_row and limit. Follow result_page.next_start_row while has_more is true.',
+      'List submitted sitemaps for a property with bounded, deterministic pagination using start_row and limit. Filter observed issues or missing provider health fields (unknown_fields). Follow result_page.next_start_row while has_more is true.',
   },
   {
     name: 'sitemaps.submit',
@@ -3153,7 +3158,7 @@ class GscMcpRuntime {
                 : '2. Call sitemaps.list for this site_url with review_filter=needs_review, sort_order=review_priority, start_row=0, limit no greater than 100 and the optional sitemap_index exactly as given. Review priority orders reported errors, warnings, pending status and missing download time before pagination; paths break ties. It is a review heuristic, not evidence of indexing impact. Read health_summary for the entire provider-returned collection before local filtering; result_page describes matching rows only. If result_page.has_more, follow result_page.next_start_row with the same review_filter and sort_order, at most three pages total and within normal read quotas. Identify partial row coverage when pagination stops early; do not sum the repeated health_summary across pages or present the list as exhaustive.',
               sitemap_url
                 ? '3. Review only the returned sitemap_url record for nonzero errors or warnings, isPending=true, and an absent lastDownloaded. Report exact provider values when present. A missing value is unknown, not zero; isPending does not itself prove an error. One sitemap record never describes all submitted sitemaps or indexed URLs.'
-                : '3. Prioritize up to three observed sitemap paths with nonzero errors or warnings, isPending=true, or an absent lastDownloaded. Report the exact provider values when present, as well as unknown-field counts from health_summary. A missing value is unknown, not zero; isPending does not itself prove an error. No matching review rows does not prove all feeds healthy or that the property has no indexed URLs.',
+                : '3. Prioritize up to three observed sitemap paths with nonzero errors or warnings, isPending=true, or an absent lastDownloaded. Report the exact provider values when present, as well as unknown-field counts from health_summary. A missing value is unknown, not zero; isPending does not itself prove an error. No matching review rows does not prove all feeds healthy or that the property has no indexed URLs. If locating missing evidence is the purpose of the review, use review_filter=unknown_fields instead of needs_review in step 2. with_unknown_fields counts unique feeds missing one or more error, warning, pending or download fields and can overlap needs_review; do not treat these as reported issues or automatically make another list call.',
               '4. Distinguish lastSubmitted (Search Console submission time) from lastDownloaded (Google sitemap download time). Neither proves XML file modification, page crawl or page indexing; this is not page indexing evidence. Contents[].submitted is a provider-reported submitted URL count, not the number indexed. Deprecated contents[].indexed is unavailable and must not be inferred.',
               sitemap_url
                 ? '5. Do not make a second redundant sitemap read. A valid cross-site sitemap feed host can differ from the Search Console property host; do not impose a false same-origin check on sitemap_url or feedpath. Google remains responsible for provider authorization.'
@@ -3462,7 +3467,7 @@ class GscMcpRuntime {
             .describe(
               'Optional sitemap index URL. When supplied, Google returns sitemap entries included in that index.',
             ),
-          review_filter: SITEMAP_REVIEW_FILTER_SCHEMA.default('all').describe('Locally filter before pagination: needs_review matches any reported nonzero error/warning, pending state or missing download time. Select an individual signal or all. Missing counts remain unknown; no extra Google requests.'),
+          review_filter: SITEMAP_REVIEW_FILTER_SCHEMA.default('all').describe('Locally filter before pagination: needs_review matches any reported nonzero error/warning, pending state or missing download time; unknown_fields matches entries missing error count, warning count, pending status or download time. Select an individual signal or all. Missing fields remain unknown; filtering adds no Google requests.'),
           sort_order: SITEMAP_SORT_ORDER_SCHEMA.default('path').describe('Order before pagination: path (default) or review_priority (reported errors, warnings, pending, missing download time, then other entries; path breaks ties). Review order is a heuristic, not indexing impact.'),
           start_row: RESULT_START_ROW_SCHEMA,
           limit: COLLECTION_LIST_LIMIT_SCHEMA,

@@ -77,6 +77,8 @@ Google URL Inspection is not a live URL test. Live HTTP/robots/content verificat
 
 Only when sitemap processing evidence would change the next decision, use `sitemaps.get` for one known submitted feed or `sitemaps.list` with the exact property and `review_filter: "needs_review"`. If the submitted sitemap index is known, supply `sitemap_index` to limit the collection. For list results, read `health_summary` once for the provider-returned collection; `result_page` counts matching rows only. Continue with the same filter and `next_start_row` only if a further page is justified, and stop after a bounded review. Do not add repeated summaries across pages. Zero matches and unknown provider fields are not proof of health.
 
+If `health_summary.with_unknown_fields` is nonzero and locating evidence gaps would change the next decision, use `review_filter: "unknown_fields"` with the same exact property and optional sitemap index. It returns feeds missing the error count, warning count, pending status or last download time, not necessarily feeds with a reported issue. The count includes each affected feed once even when several fields are missing; it may overlap `needs_review`. Use the same filter and sort order for any justified continuation. Filtering itself adds no provider reads; each separate list call consumes normal quota. Do not treat unknown fields as zero or change a sitemap merely to fill a missing field.
+
 Reported submission/download timestamps refer to sitemap processing, not page crawls. Submitted URL counts are not indexed counts. A sitemap warning or absent sitemap entry does not establish why a specific page was excluded.
 
 ## 5. Produce a small triage brief
