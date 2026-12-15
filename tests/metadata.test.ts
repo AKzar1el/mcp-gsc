@@ -1261,9 +1261,15 @@ test('URL Inspection metadata preserves indexed-version-only semantics', () => {
 
   assert.equal(
     (indexSource.match(/language_code: URL_INSPECTION_LANGUAGE_CODE_SCHEMA/g) ?? []).length,
-    2,
-    'urls.inspect and urls.inspect_many must share the provider-valid language-code schema',
+    5,
+    'Both URL Inspection tools and all three guided inspection prompts must share the provider-valid language-code schema',
   );
+  const registrations = indexSource.split(/this\.server\.register(?:Tool|Prompt)\(/);
+  for (const name of ['urls.inspect', 'urls.inspect_many', 'gsc-index-status-triage', 'gsc-index-batch-review', 'gsc-url-index-visibility-review']) {
+    const registration = registrations.find((part) => part.trimStart().startsWith(`'${name}',`));
+    assert.ok(registration, `${name} must be registered`);
+    assert.match(registration, /language_code: URL_INSPECTION_LANGUAGE_CODE_SCHEMA/, `${name} must use shared language-code validation`);
+  }
 });
 
 test('URL Inspection batch metadata matches sequential execution and quota accounting', () => {

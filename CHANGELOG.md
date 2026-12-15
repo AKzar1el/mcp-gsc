@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Wrangler and its matched Worker test stack to versions using a patched WebSocket dependency; refresh cross-spawn to its patched release (security alerts #43-46).
 
 ### Added
+- Preserve an explicit URL Inspection response language in all three guided inspection reviews, reusing the direct-tool BCP-47 validation and default without changing Search Analytics filters or read budgets.
 - Expose structured comparison provenance in `analytics.compare`, including the property, dimension, Search surface, both date windows, requested data state and ranking mode. Retain the filter-group count without echoing private filter expressions or making additional Google reads.
 - Let the guided sitemap health review select a list filter before its first read, including missing evidence and individual observed signals, with unchanged read quotas and no incompatible single-feed selectors.
 - Locate sitemap entries with missing provider health fields via the opt-in `unknown_fields` review filter and a deduplicated full-collection count; preserve existing observed-issue selection and Google read quotas.

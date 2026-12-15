@@ -24,6 +24,8 @@ Use `gsc-index-batch-review` if the client exposes MCP prompts. Its `inspection_
 
 Make one batch call. The server inspects sequentially, reserves one initial safety-budget unit per URL and enforces a 20-inspections-per-user-per-day guard; retries consume extra units. There is no remaining-budget counter in capabilities. If authorization or the safety budget prevents the call, stop; do not split the batch to evade the guard. Google quota can also stop the remaining inspections.
 
+For a localized review, pass the optional `language_code` (for example `de-CH` or `sl-SI`) to `gsc-index-batch-review`, `gsc-index-status-triage` or `gsc-url-index-visibility-review`. The guided request preserves that exact BCP-47 tag for the corresponding `urls.inspect_many` or `urls.inspect` call; direct-tool clients can pass it themselves. The default remains `en-US`. This selects the requested language for translatable Google response strings, not page language, searcher country or an Analytics filter. Keep returned coverage labels as evidence; translation of every field is not guaranteed.
+
 ## 2. Read the ordered results before grouping
 
 Here is an **illustrative, fabricated response summary**, not a live Search Console result. Real batches may lack any of the optional fields or contain different labels.
