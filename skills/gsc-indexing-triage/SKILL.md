@@ -52,6 +52,33 @@ An optional exact query uses `equals` (case-sensitive) or a query topic uses `co
 4. Only when independently useful and authorized, call `urls.inspect` once with the same `site_url` and `inspection_url` equal to the exact page URL. Do not inspect automatically if the analytics evidence is provisional, or repeat a refused inspection. The normal 20-inspections-per-user-per-day safety guard applies; retries consume additional units and no remaining-budget counter is available. If inspection is unavailable, retain the independently observed Analytics evidence.
 5. Report the two matched periods and separately report the indexed-version verdict, coverage label, crawl timestamp and canonical pair when available. URL Inspection cannot inherit query, country, device or search-surface scope, is not a live URL test, and cannot prove when or why a traffic change happened or eligibility for a specific Search surface. State one separately justified next check only; never request indexing, remove a URL or change a sitemap as part of this review.
 
+## Discover Search-visible pages
+
+When a user asks which landing pages received Search traffic for a URL section, topic or market, use `gsc-search-visible-pages-review` in prompt-capable clients. Otherwise, verify the exact authorized property with `sites.get` and call `indexing.list_pages` once if normal read quota permits. Despite its tool name, this is a Search Analytics discovery workflow, not index coverage.
+
+For example, the following fictional request finds observed German-section landing pages for one exact query from mobile searchers in Germany or Austria during an explicit inclusive Pacific date range. Replace the illustrative property, dates and filters with the user's confirmed scope.
+
+```json
+{
+  "site_url": "sc-domain:example.com",
+  "start_date": "2026-10-08",
+  "end_date": "2026-10-14",
+  "search_type": "web",
+  "page_contains": "/de/",
+  "query": "Technical SEO",
+  "countries": ["DEU", "AUT"],
+  "device": "mobile",
+  "row_limit": 100,
+  "start_row": 0
+}
+```
+
+- Use `page_url` instead of `page_contains` for one exact authorized landing page, or `query_contains` instead of `query` for a topic. Exact page and query values are case-sensitive; never combine either pair. Use `country` or `countries`, and `device` or `devices`, not both forms of either dimension. Plural values describe one combined segment (OR within a dimension, AND across dimensions), not separate country/device measurements. Searcher country is not page language. Do not silently drop filters. Discover, Google News and `webMultimodal` do not support either text-query filter.
+- Report the returned property, resolved dates, Search surface, filters, observed page URLs, clicks, impressions, CTR and nullable average position. Missing rows are unknown, not measured zero; query anonymization and source limits can omit traffic. Never label the result a complete list of indexed URLs or treat null position as zero.
+- Check `preliminary_data_possible` on every result, including empty responses. If true, label evidence provisional, retain provider metadata, and stop before pagination or optional URL Inspection. Recheck the same scope after finalization. Do not combine incompatible aggregation modes or provisional evidence with finalized observations.
+- If `result_page.has_more` is true on finalized evidence, show the next offset and offer a separately authorized continuation. Reuse `next_page_arguments` exactly when present. On an older server without that field, use `result_page.next_start_row`, the returned property and resolved start_date and end_date, plus the same surface, filters and row limit; stop if the cursor is missing or does not advance. Never automatically exhaust pages. Each continuation consumes normal read quota, and pinned dates do not guarantee a complete or immutable dataset.
+- Only if a specific exact URL warrants an independently useful indexed-state check, verify URL Inspection permission and quota and call `urls.inspect` once for that URL and the same property. Report its indexed-version evidence separately; it does not inherit the Search Analytics topic, surface or market filters. Never call Search Console write tools in this workflow.
+
 ## Safety and provider-truth rules
 
 - For batch `canonical_comparison`, map `matching_positions`, `differing_positions` and `unavailable_positions` to the 1-based ordered successful inspection evidence (failed rows are excluded). Compare exact valid HTTP(S) canonical strings, not resource identity. Missing or invalid pairs and absent summaries are unknown; differing strings may justify a separate live canonical check, not a confirmed cause. Raw values may be omitted for size; never reconstruct them.
