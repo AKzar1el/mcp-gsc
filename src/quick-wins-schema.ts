@@ -22,6 +22,27 @@ const QUICK_WINS_THRESHOLDS_SHAPE = {
   max_ctr: z.number().min(0).max(1).optional().describe('Optional inclusive upper bound on observed Search Console CTR expressed as a fraction (0.02 means 2%). Applied locally to returned rows after Google pagination; omit to keep all CTR values. A low CTR does not itself prove an SEO problem.'),
 };
 
+const promptThresholdText = z.string().max(32).regex(/^(0|[1-9]\d*)(\.\d+)?$/).optional();
+
+export const QUICK_WINS_PROMPT_THRESHOLDS_SHAPE = {
+  min_impressions: promptThresholdText.describe('Minimum observed impressions as integer text; default 100.'),
+  min_position: promptThresholdText.describe('Inclusive minimum average position as decimal text; default 8.'),
+  max_position: promptThresholdText.describe('Inclusive maximum average position as decimal text; default 20.'),
+  max_ctr: promptThresholdText.describe('Optional maximum observed CTR as fractional decimal text (0.02 means 2%).'),
+};
+
+export function parseQuickWinsPromptThresholds(input: unknown) {
+  const parsed = z.object(QUICK_WINS_PROMPT_THRESHOLDS_SHAPE).parse(input);
+  return z.object(QUICK_WINS_THRESHOLDS_SHAPE)
+    .refine(({ min_position, max_position }) => min_position <= max_position, POSITION_RANGE_ERROR)
+    .parse({
+      min_impressions: parsed.min_impressions === undefined ? undefined : Number(parsed.min_impressions),
+      min_position: parsed.min_position === undefined ? undefined : Number(parsed.min_position),
+      max_position: parsed.max_position === undefined ? undefined : Number(parsed.max_position),
+      max_ctr: parsed.max_ctr === undefined ? undefined : Number(parsed.max_ctr),
+    });
+}
+
 export function createQuickWinsInputSchema() {
   return z
     .object({
