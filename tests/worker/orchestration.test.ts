@@ -2214,7 +2214,6 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('sitemaps.list');
       expect(guidance).toContain('sitemaps.get');
       expect(guidance).toContain('review_filter=needs_review');
-      expect(guidance).toContain('review_filter=unknown_fields instead of needs_review');
       expect(guidance).toContain('with_unknown_fields counts unique feeds');
       expect(guidance).toContain('sort_order=review_priority');
       expect(guidance).toContain('do not sum the repeated health_summary');
@@ -2224,6 +2223,20 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('not page indexing');
       expect(guidance).toContain('cross-site');
       expect(guidance).toContain('Never call sitemaps.submit');
+      for (const review_filter of ['unknown_fields', 'errors', 'warnings', 'pending', 'missing_download', 'all']) {
+        const scopedArgs = { ...args, review_filter };
+        expect((await prompt.argsSchema.safeParseAsync(scopedArgs)).success).toBe(true);
+        const scopedGuidance = (await prompt.handler(scopedArgs)).messages[0].content.text;
+        expect(scopedGuidance).toContain(JSON.stringify(scopedArgs));
+        expect(scopedGuidance).toContain(`review_filter=${review_filter}, sort_order=review_priority`);
+        expect(scopedGuidance).not.toContain('review_filter=needs_review');
+        expect(scopedGuidance).toContain('same review_filter and sort_order');
+        if (review_filter === 'unknown_fields') {
+          expect(scopedGuidance).toContain('not necessarily reported issues');
+          expect(scopedGuidance).toContain('at most three matching rows');
+        }
+      }
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, review_filter: 'invalid' })).success).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -2253,6 +2266,8 @@ describe('Worker orchestration', () => {
         ...args,
         sitemap_url: 'javascript:alert(1)',
       })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, review_filter: 'unknown_fields' })).success).toBe(false);
+      await expect(async () => prompt.handler({ ...args, review_filter: 'unknown_fields' })).rejects.toThrow(/review_filter/);
       const guidance = (await prompt.handler(args)).messages[0].content.text;
       expect(guidance).toContain(JSON.stringify(args));
       expect(guidance).toContain('sitemaps.get');
