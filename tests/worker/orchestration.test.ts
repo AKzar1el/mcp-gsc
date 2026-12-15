@@ -2860,6 +2860,39 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('offers opt-in bounded page movement in the weekly prompt without Google calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const weekly = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-weekly-client-report'];
+    const scope = { site_url: 'sc-domain:example.com', page_contains: '/de/', countries: 'DEU,AUT' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const option of [undefined, 'false', 'true'] as const) {
+        const parsed = await weekly.argsSchema.safeParseAsync({ ...scope, include_page_movers: option });
+        expect(parsed.success).toBe(true);
+        const guidance = (await weekly.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain(`"include_page_movers":${option === 'true'}`);
+        expect(guidance).toContain('"page_contains":"/de/"');
+        expect(guidance).toContain('"countries":["DEU","AUT"]');
+        expect(guidance).toContain(option === 'true' ? 'six finalized Search Analytics requests' : 'five finalized Search Analytics requests');
+        expect(guidance).toContain('three preliminary');
+        expect(guidance).toContain('aggregate_evidence');
+        expect(guidance).toContain('page_movement_evidence');
+        expect(guidance).toContain('missing_aggregate');
+        expect(guidance).toContain('not new or lost traffic');
+        expect(guidance).toContain('do not rerun the digest');
+      }
+      expect((await weekly.argsSchema.safeParseAsync({ ...scope, include_page_movers: 'yes' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('omits absent Google-side filters in unscoped and list-only weekly client reports', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const weekly = (server as unknown as {
