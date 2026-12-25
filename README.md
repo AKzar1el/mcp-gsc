@@ -1,4 +1,6 @@
 # mcp-gsc
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-akzar1el-mcp-gsc-e469b5b3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-akzar1el-mcp-gsc-e469b5b3)
+
 
 <!-- Logo asset for marketplace submissions: assets/logo-400.png (400x400). -->
 
