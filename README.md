@@ -9,7 +9,13 @@
 [![npm version](https://img.shields.io/npm/v/%40digestseo%2Fmcp-gsc.svg)](https://www.npmjs.com/package/@digestseo/mcp-gsc)
 [![mcp-gsc MCP server](https://glama.ai/mcp/servers/AKzar1el/mcp-gsc/badges/score.svg)](https://glama.ai/mcp/servers/AKzar1el/mcp-gsc)
 
+Query Google Search Console from an MCP client: inspect search performance, compare landing pages and queries, review sitemap health, and investigate indexing evidence. Runs locally over Streamable HTTP or on a self-hosted Cloudflare Worker. Google OAuth and an accessible Search Console property are required.
+
 Part of the **[DigestSEO](https://digestseo.com/)** suite of open-source SEO tools.
+
+**Start here:** [Connect a client](#connect-the-local-launcher) · [Tool reference](#tools) · [Example requests](#what-you-can-ask) · [OAuth and deployment setup](SETUP.md) · [Development](#development).
+
+This README tracks the source branch. Check the [npm package](https://www.npmjs.com/package/@digestseo/mcp-gsc) and [changelog](CHANGELOG.md) for what has actually shipped. Start in read-only mode unless you deliberately need write access.
 
 - Product: [digestseo.com/gsc-mcp](https://digestseo.com/gsc-mcp/)
 - Engineering case study: [DigestSEO MCP Suite — AI visibility, Search Console, web validation, and trend intelligence](https://tomiseregi.si/projects/digestseo-mcp-suite)
