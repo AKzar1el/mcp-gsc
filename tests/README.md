@@ -1,8 +1,8 @@
 # Tests
 
-Two suites live here:
+The full credential-free test suite runs with `npm test` locally and in the GitHub CI Node matrix. It includes type checking, metadata and launcher checks, mocked Google API tests, Worker integration tests, and the specialized analytics, OAuth, authorization and rate-limit suites.
 
-- **`unit.test.ts`** — offline unit tests (crypto roundtrip, OAuth URL construction, Google error mapping, request encoding) with a mocked `fetch`. No deployment, no credentials. Run with `npm run test:unit`; CI runs these on every push.
+- **`npm run test:unit`** - a focused subset of offline tests, including crypto, OAuth URL construction, Google error mapping and request encoding. No deployment or credentials required.
 - **`smoke.test.mjs`** — structural smoke tests against a **live deployment**, described below.
 
 ## Smoke tests

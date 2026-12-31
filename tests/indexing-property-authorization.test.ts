@@ -82,6 +82,18 @@ test('Indexing authorization accepts the root domain and subdomains for a domain
   assertAuthorized('http://jobs.example.com/opening/1', ownerDomain.siteUrl, [ownerDomain]);
 });
 
+test('Indexing authorization never derives ownership from a malformed domain identifier', () => {
+  const url = 'https://example.com/jobs/engineer';
+  for (const siteUrl of ['sc-domain:%65xample.com', 'sc-domain:example%2ecom']) {
+    assertRejected(url, ownerDomain.siteUrl, [{ ...ownerDomain, siteUrl }], /must be a Search Console property.*owner/);
+    assert.throws(() => assertUrlWithinSearchConsoleProperty(url, siteUrl), /not a valid Search Console domain property/);
+  }
+  assertAuthorized(url, ownerDomain.siteUrl, [{ ...ownerDomain, siteUrl: 'sc-domain:EXAMPLE.COM' }]);
+  assertAuthorized('https://xn--bcher-kva.example/jobs', 'sc-domain:bücher.example', [
+    { siteUrl: 'sc-domain:xn--bcher-kva.example', permissionLevel: 'siteOwner' },
+  ]);
+});
+
 test('Indexing authorization rejects lookalikes outside a domain property', () => {
   for (const url of [
     'https://example.com.evil.test/jobs/engineer',
@@ -123,14 +135,41 @@ test('Shared URL authorization rejects raw characters silently normalized by URL
   }
 });
 
+test('Shared URL authorization rejects repaired HTTP authorities before containment', () => {
+  for (const url of [
+    'https:///example.com/jobs/engineer',
+    'https:////example.com/jobs/engineer',
+    'https://@example.com/jobs/engineer',
+    'https://:@example.com/jobs/engineer',
+  ]) {
+    assert.throws(() => assertIndexingRequestUrl(url), /fully qualified|userinfo/);
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty(url, ownerPrefix.siteUrl, 'inspection_url'),
+      /fully qualified|userinfo/,
+    );
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty('https://example.com/jobs/engineer', url),
+      /fully qualified|userinfo/,
+    );
+  }
+  assert.doesNotThrow(() => assertIndexingRequestUrl('HTTPS://EXAMPLE.COM:443/jobs/@engineer?ref=%40'));
+});
+
 test('Indexing API URL validation rejects fragments without restricting URL Inspection', () => {
-  assert.throws(
-    () => assertIndexingRequestUrl('https://example.com/jobs/engineer#details'),
-    /fragment/,
-  );
-  assert.doesNotThrow(() =>
-    assertIndexingRequestUrl('https://example.com/jobs/engineer?ref=job'),
-  );
+  for (const url of [
+    'https://example.com/jobs/engineer#details',
+    'https://example.com/jobs/engineer#',
+    'https://example.com/jobs/engineer?ref=job#',
+  ]) {
+    assert.throws(() => assertIndexingRequestUrl(url), /fragment/);
+  }
+  for (const url of [
+    'https://example.com/jobs/engineer?ref=job',
+    'https://example.com/jobs/engineer?',
+    'https://example.com/jobs/engineer%23details?ref=%23',
+  ]) {
+    assert.doesNotThrow(() => assertIndexingRequestUrl(url));
+  }
   assert.doesNotThrow(() =>
     assertUrlWithinSearchConsoleProperty(
       'https://example.com/jobs/engineer#details',
@@ -138,6 +177,22 @@ test('Indexing API URL validation rejects fragments without restricting URL Insp
       'inspection_url',
     ),
   );
+});
+
+test('URL-prefix property authorization rejects even empty query and fragment delimiters', () => {
+  for (const suffix of ['?', '#', '?ref=job', '#details']) {
+    const property = `${ownerPrefix.siteUrl}${suffix}`;
+    assert.throws(
+      () => assertUrlWithinSearchConsoleProperty(property, property, 'inspection_url'),
+      /site_url must not include a query string or fragment/,
+    );
+    assert.throws(
+      () => assertIndexingUrlAuthorized(property, property, [{ ...ownerPrefix, siteUrl: property }]),
+      /site_url must not include a query string or fragment/,
+    );
+  }
+  const encodedProperty = 'https://example.com/jobs/%3F%23/';
+  assertAuthorized(`${encodedProperty}engineer`, encodedProperty, [{ ...ownerPrefix, siteUrl: encodedProperty }]);
 });
 
 test('Search Console URL containment accepts URL-prefix descendants and Domain-property subdomains', () => {
@@ -204,6 +259,18 @@ test('Indexing authorization rejects missing and insufficiently permitted proper
     [{ ...ownerPrefix, permissionLevel: 'siteFullUser' }],
     /must be a Search Console property.*owner/,
   );
+});
+
+test('Indexing authorization rejects conflicting grants for equivalent property identifiers in either order', () => {
+  const url = 'https://example.com/jobs/engineer';
+  for (const siteUrl of [ownerPrefix.siteUrl, 'https://EXAMPLE.COM:443/jobs/']) {
+    const restricted = { siteUrl, permissionLevel: 'siteRestrictedUser' };
+    for (const sites of [[ownerPrefix, restricted], [restricted, ownerPrefix]]) {
+      assertRejected(url, ownerPrefix.siteUrl, sites, /conflicting permissions/);
+    }
+  }
+  assertAuthorized(url, ownerPrefix.siteUrl, [ownerPrefix, { ...ownerPrefix, siteUrl: 'https://EXAMPLE.COM:443/jobs/' }]);
+  assertAuthorized(url, ownerPrefix.siteUrl, [ownerPrefix, { ...ownerPrefix, siteUrl: 'https://example.com/other/', permissionLevel: 'siteRestrictedUser' }]);
 });
 
 test('Indexing eligibility does not follow redirects outside the authorized URL', async () => {

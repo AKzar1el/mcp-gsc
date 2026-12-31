@@ -2,6 +2,30 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { processPerformanceComparison } from '../src/google';
 
+test('comparison excludes blank identifiers while preserving exact nonblank query keys', () => {
+  const keys = ['', ' \t', ' exact ', 'exact'];
+  const rows = keys.map(key => ({ keys: [key], clicks: 20, impressions: 100, ctr: 0.2 }));
+  const baseline = rows.map(row => ({ ...row, clicks: 10, ctr: 0.1 }));
+  for (const [a, b] of [[rows, baseline], [baseline, rows]]) {
+    const compared = processPerformanceComparison(a, b);
+    assert.deepEqual(compared.map(row => row.key), [' exact ', 'exact']);
+    assert.ok(compared.every(row => Math.abs(row.diff.clicks) === 10));
+  }
+});
+
+test('performance comparison orders distinct collation-equivalent keys independently of source order', () => {
+  const composed = '\u00e9';
+  const decomposed = 'e\u0301';
+  const rows = [composed, decomposed].map(key => ({
+    keys: [key], clicks: 20, impressions: 100, ctr: 0.2, position: 9,
+  }));
+  const baseline = rows.map(row => ({ ...row, clicks: 10, ctr: 0.1 }));
+  for (const source of [rows, [...rows].reverse()]) {
+    assert.deepEqual(processPerformanceComparison(source, baseline).map(row => row.key),
+      [decomposed, composed]);
+  }
+});
+
 test('processPerformanceComparison represents explicit zero baselines accurately and ignores one-sided rows', () => {
   const comparisons = processPerformanceComparison(
     [
@@ -61,4 +85,44 @@ test('processPerformanceComparison retains observed clicks without an average-po
   assert.equal(comparisons[0].diff.clicks, 20);
   assert.equal(comparisons[0].diff.position, null);
   assert.equal(comparisons[1].diff.position, null);
+});
+
+test('performance comparisons require impression-backed positions of at least one', () => {
+  const keys = ['zero position', 'fractional placeholder', 'zero impressions', 'valid'];
+  const current = keys.map((key, index) => ({
+    keys: [key], clicks: index === 2 ? 0 : 5, impressions: index === 2 ? 0 : 100,
+    ctr: index === 2 ? 0 : 0.05, position: [0, 0.5, 6, 1][index],
+  }));
+  const baseline = keys.map(key => ({ keys: [key], clicks: 4, impressions: 100, ctr: 0.04, position: 4 }));
+  for (const [a, b] of [[current, baseline], [baseline, current]]) {
+    const comparisons = processPerformanceComparison(a, b);
+    const byKey = new Map(comparisons.map(row => [row.key, row]));
+    for (const key of keys.slice(0, 3)) {
+      const row = byKey.get(key)!;
+      assert.equal(a === current ? row.period_a.position : row.period_b.position, null, key);
+      assert.equal(row.diff.position, null, key);
+      assert.equal(row.diff.clicks, a.find(item => item.keys[0] === key)!.clicks - b.find(item => item.keys[0] === key)!.clicks);
+    }
+    assert.equal(byKey.get('valid')!.diff.position, a === current ? -3 : 3);
+  }
+});
+
+test('CTR differences require impressions in both periods, even for matched keys', () => {
+  const rows = [
+    { keys: ['no impressions'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['both empty'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['measured zero'], clicks: 0, impressions: 100, ctr: 0 },
+  ];
+  const baseline = [
+    { keys: ['no impressions'], clicks: 5, impressions: 100, ctr: 0.05 },
+    { keys: ['both empty'], clicks: 0, impressions: 0, ctr: 0 },
+    { keys: ['measured zero'], clicks: 5, impressions: 100, ctr: 0.05 },
+  ];
+  for (const [a, b] of [[rows, baseline], [baseline, rows]]) {
+    const compared = new Map(processPerformanceComparison(a, b).map(row => [row.key, row]));
+    assert.equal(compared.get('no impressions')!.diff.ctr, null);
+    assert.equal(compared.get('both empty')!.diff.ctr, null);
+    assert.equal(compared.get('measured zero')!.diff.ctr, a === rows ? -0.05 : 0.05);
+    assert.equal(compared.get('no impressions')!.diff.clicks, a === rows ? -5 : 5);
+  }
 });

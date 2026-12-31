@@ -1,3 +1,6 @@
+import { hasExplicitHttpAuthority } from './http-url-authority';
+import { classifySearchConsolePropertyIdentifier } from './search-console-property-schema';
+
 export interface SearchConsoleSite {
   siteUrl: string;
   permissionLevel: string;
@@ -14,6 +17,9 @@ function parseHttpUrl(value: string, fieldName: string): URL {
   // Reject ambiguous raw input before comparing a URL with its authorized property.
   if (/[\p{White_Space}\p{Cc}\\]/u.test(value)) {
     throw new Error(`${fieldName} must not contain raw whitespace, control characters, or backslashes.`);
+  }
+  if (!hasExplicitHttpAuthority(value)) {
+    throw new Error(`${fieldName} must be a fully qualified HTTP or HTTPS URL with an explicit authority and no userinfo.`);
   }
 
   let url: URL;
@@ -38,7 +44,9 @@ function parseHttpUrl(value: string, fieldName: string): URL {
 
 function parseDomainProperty(siteUrl: string): string {
   const domain = siteUrl.slice(DOMAIN_PROPERTY_PREFIX.length);
-  if (!domain || /[/?#@:]/.test(domain)) {
+  // Validate the provider identifier before WHATWG parsing can repair it into
+  // an otherwise valid property and accidentally confer owner permissions.
+  if (classifySearchConsolePropertyIdentifier(siteUrl) !== 'domain') {
     throw new Error('site_url is not a valid Search Console domain property.');
   }
 
@@ -56,7 +64,8 @@ function normalizeSiteUrl(siteUrl: string): string {
   }
 
   const parsed = parseHttpUrl(siteUrl, 'site_url');
-  if (parsed.search || parsed.hash) {
+  // URL.search and URL.hash are empty even when a bare delimiter is present.
+  if (/[?#]/.test(siteUrl)) {
     throw new Error('site_url must not include a query string or fragment.');
   }
   return parsed.href;
@@ -111,8 +120,7 @@ export function assertIndexingUrlAuthorized(
   sites: SearchConsoleSite[],
 ): void {
   const normalizedSiteUrl = normalizeSiteUrl(siteUrl);
-  const authorizedSite = sites.find((site) => {
-    if (site.permissionLevel !== SITE_OWNER_PERMISSION) return false;
+  const matchingSites = sites.filter((site) => {
     try {
       return normalizeSiteUrl(site.siteUrl) === normalizedSiteUrl;
     } catch {
@@ -120,7 +128,13 @@ export function assertIndexingUrlAuthorized(
     }
   });
 
-  if (!authorizedSite) {
+  // Equivalent property spellings must not turn contradictory permission evidence
+  // into an owner grant merely because one matching entry claims ownership.
+  const permissions = new Set(matchingSites.map((site) => site.permissionLevel));
+  if (permissions.size > 1) {
+    throw new Error('Search Console returned conflicting permissions for the selected property.');
+  }
+  if (!permissions.has(SITE_OWNER_PERMISSION)) {
     throw new Error(
       'site_url must be a Search Console property where the authenticated Google account is an owner.',
     );
@@ -130,8 +144,8 @@ export function assertIndexingUrlAuthorized(
 }
 
 export function assertIndexingRequestUrl(url: string): void {
-  const parsed = parseHttpUrl(url, 'url');
-  if (parsed.hash) {
+  parseHttpUrl(url, 'url');
+  if (url.includes('#')) {
     throw new Error('url must not include a fragment for the Indexing API.');
   }
 }

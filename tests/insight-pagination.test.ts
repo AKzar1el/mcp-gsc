@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   MAX_PAGINATED_SEARCH_ANALYTICS_ROWS,
+  earliestIncompleteAnalyticsDate,
+  preliminaryAnalyticsDataPossible,
   processQuickWins,
   querySearchAnalyticsPaginated,
   SEARCH_ANALYTICS_PAGE_SIZE,
@@ -18,6 +20,8 @@ import {
 async function withMockAnalyticsPages<T>(
   pages: Map<number, SearchAnalyticsRow[]>,
   callback: (startRows: number[]) => Promise<T>,
+  aggregationTypes: Map<number, string> = new Map(),
+  metadataByOffset: Map<number, { firstIncompleteDate?: string; firstIncompleteHour?: string }> = new Map(),
 ): Promise<T> {
   const originalFetch = globalThis.fetch;
   const startRows: number[] = [];
@@ -25,7 +29,13 @@ async function withMockAnalyticsPages<T>(
     const request = JSON.parse(String(init?.body)) as SearchAnalyticsQuery;
     const startRow = request.startRow ?? 0;
     startRows.push(startRow);
-    return Response.json({ rows: pages.get(startRow) ?? [] });
+    const responseAggregationType = aggregationTypes.get(startRow);
+    const metadata = metadataByOffset.get(startRow);
+    return Response.json({
+      rows: pages.get(startRow) ?? [],
+      ...(responseAggregationType === undefined ? {} : { responseAggregationType }),
+      ...(metadata === undefined ? {} : { metadata }),
+    });
   }) as typeof fetch;
 
   try {
@@ -51,6 +61,38 @@ const baseQuery: PaginatedSearchAnalyticsQuery = {
   dimensions: ['query', 'page'],
 };
 
+test('paginator retains the earliest incomplete calendar boundary, including an empty terminal probe', async () => {
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);
+  await withMockAnalyticsPages(
+    new Map([[0, firstPage], [SEARCH_ANALYTICS_PAGE_SIZE, []]]),
+    async (startRows) => {
+      const result = await querySearchAnalyticsPaginated('token', 'sc-domain:example.com', { ...baseQuery, dataState: 'final' });
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+      assert.equal(result.rows.length, SEARCH_ANALYTICS_PAGE_SIZE);
+      assert.equal(result.localLimitReached, false);
+      assert.equal(result.firstIncompleteDate, '2026-01-29');
+      assert.equal(preliminaryAnalyticsDataPossible('final', baseQuery.endDate, result.firstIncompleteDate), true);
+    },
+    new Map(),
+    new Map([
+      [0, { firstIncompleteDate: '2026-02-01' }],
+      [SEARCH_ANALYTICS_PAGE_SIZE, { firstIncompleteDate: '2026-01-30', firstIncompleteHour: '2026-01-29T23:00:00-08:00' }],
+    ]),
+  );
+});
+
+test('freshness warning uses explicit intersecting boundaries without changing finalized defaults', () => {
+  assert.equal(earliestIncompleteAnalyticsDate(), undefined);
+  assert.equal(earliestIncompleteAnalyticsDate({ first_incomplete_date: '2026-01-20', first_incomplete_hour: '2026-01-21T00:00:00-08:00' }), '2026-01-20');
+  assert.equal(earliestIncompleteAnalyticsDate({ first_incomplete_hour: '2026-01-21T00:00:00-08:00' }), '2026-01-21');
+  assert.equal(preliminaryAnalyticsDataPossible('final', '2026-01-31', '2026-01-31'), true);
+  assert.equal(preliminaryAnalyticsDataPossible(undefined, '2026-01-31', '2026-01-01'), true);
+  assert.equal(preliminaryAnalyticsDataPossible('final', '2026-01-31', '2026-02-01'), false);
+  assert.equal(preliminaryAnalyticsDataPossible(undefined, '2026-01-31'), false);
+  assert.equal(preliminaryAnalyticsDataPossible('all', '2026-01-31'), true);
+  assert.equal(preliminaryAnalyticsDataPossible('hourly_all', '2026-01-31'), true);
+});
+
 test('paginator stops after a short non-empty page', async () => {
   const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);
   const secondPage = makeRows(2, SEARCH_ANALYTICS_PAGE_SIZE);
@@ -73,6 +115,146 @@ test('paginator stops after a short non-empty page', async () => {
       assert.equal(result.localLimitReached, false);
     },
   );
+});
+
+test('paginator rejects conflicting concrete aggregation types instead of mixing rows', async () => {
+  await withMockAnalyticsPages(
+    new Map([
+      [0, makeRows(SEARCH_ANALYTICS_PAGE_SIZE)],
+      [SEARCH_ANALYTICS_PAGE_SIZE, makeRows(1, SEARCH_ANALYTICS_PAGE_SIZE)],
+    ]),
+    async (startRows) => {
+      await assert.rejects(
+        querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery),
+        /inconsistent response aggregation/i,
+      );
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+    },
+    new Map([[0, 'byPage'], [SEARCH_ANALYTICS_PAGE_SIZE, 'byProperty']]),
+  );
+});
+
+test('paginator rejects a repeated dimension tuple across pages, regardless of metric equality', async () => {
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);
+  for (const clicks of [10, 99]) {
+    await withMockAnalyticsPages(new Map([
+      [0, firstPage],
+      [SEARCH_ANALYTICS_PAGE_SIZE, [{ ...firstPage[0], clicks }]],
+    ]), async (startRows) => {
+      await assert.rejects(
+        querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery),
+        /duplicate dimension tuple/i,
+      );
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+    });
+  }
+});
+
+test('paginator rejects case aliases of country and device across pages', async () => {
+  const query: PaginatedSearchAnalyticsQuery = { ...baseQuery, dimensions: ['query', 'country', 'device'] };
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE).map((row, i) => ({
+    ...row, keys: [`query-${i}`, 'usa', 'MOBILE'],
+  }));
+  await withMockAnalyticsPages(new Map([
+    [0, firstPage],
+    [SEARCH_ANALYTICS_PAGE_SIZE, [{ ...firstPage[0], keys: ['query-0', 'USA', 'mobile'] }]],
+  ]), async (startRows) => {
+    await assert.rejects(
+      querySearchAnalyticsPaginated('token', 'sc-domain:example.com', query),
+      /duplicate dimension tuple/i,
+    );
+    assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+  });
+});
+
+test('paginator rejects alternate offset spellings of the same hourly tuple across pages', async () => {
+  const query: PaginatedSearchAnalyticsQuery = {
+    ...baseQuery, endDate: '2026-01-03', dimensions: ['query', 'hour'], dataState: 'hourly_all',
+  };
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE).map((row, i) => ({
+    ...row, keys: [`query-${i}`, '2026-01-02T08:00:00-08:00'],
+  }));
+  await withMockAnalyticsPages(new Map([
+    [0, firstPage],
+    [SEARCH_ANALYTICS_PAGE_SIZE, [{ ...firstPage[0], keys: ['query-0', '2026-01-02T16:00:00Z'] }]],
+  ]), async (startRows) => {
+    await assert.rejects(
+      querySearchAnalyticsPaginated('token', 'sc-domain:example.com', query),
+      /duplicate dimension tuple/i,
+    );
+    assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE]);
+  });
+});
+
+test('paginator rejects duplicate tuples within a page but preserves distinct compound keys', async () => {
+  const row = makeRows(1)[0];
+  const distinct = [
+    { ...row, keys: ['a,b', 'c'] },
+    { ...row, keys: ['a', 'b,c'] },
+    { ...row, keys: ['a', 'c'] },
+    { ...row, keys: ['c', 'a'] },
+  ];
+  await withMockAnalyticsPages(new Map([[0, distinct]]), async (startRows) => {
+    const result = await querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery);
+    assert.deepEqual(result.rows, distinct);
+    assert.deepEqual(startRows, [0]);
+  });
+  await withMockAnalyticsPages(new Map([[0, [row, row]]]), async (startRows) => {
+    await assert.rejects(
+      querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery),
+      /duplicate dimension tuple/i,
+    );
+    assert.deepEqual(startRows, [0]);
+  });
+});
+
+test('paginator retains known aggregation evidence across a page with unknown metadata', async () => {
+  await withMockAnalyticsPages(
+    new Map([
+      [0, makeRows(SEARCH_ANALYTICS_PAGE_SIZE)],
+      [SEARCH_ANALYTICS_PAGE_SIZE, makeRows(SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE)],
+      [SEARCH_ANALYTICS_PAGE_SIZE * 2, makeRows(1, SEARCH_ANALYTICS_PAGE_SIZE * 2)],
+    ]),
+    async (startRows) => {
+      await assert.rejects(
+        querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery),
+        /inconsistent response aggregation/i,
+      );
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE * 2]);
+    },
+    new Map([[0, 'byPage'], [SEARCH_ANALYTICS_PAGE_SIZE * 2, 'byProperty']]),
+  );
+});
+
+test('paginator preserves compatible rows and ignores aggregation on an empty terminal probe', async () => {
+  const firstPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE);
+  const secondPage = makeRows(SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE);
+  await withMockAnalyticsPages(
+    new Map([[0, firstPage], [SEARCH_ANALYTICS_PAGE_SIZE, secondPage]]),
+    async (startRows) => {
+      const result = await querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery);
+      assert.deepEqual(result.rows, [...firstPage, ...secondPage]);
+      assert.deepEqual(startRows, [0, SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE * 2]);
+      assert.equal(result.localLimitReached, false);
+      assert.equal(result.responseAggregationType, 'byPage');
+    },
+    new Map([[0, 'byPage'], [SEARCH_ANALYTICS_PAGE_SIZE, 'byPage'], [SEARCH_ANALYTICS_PAGE_SIZE * 2, 'byProperty']]),
+  );
+});
+
+test('paginator retains concrete aggregation on short and capped results but not empty or automatic results', async () => {
+  for (const scenario of [
+    { rows: makeRows(1), mode: 'byProperty', maxRows: 2, expected: 'byProperty' },
+    { rows: makeRows(1), mode: 'byPage', maxRows: 1, expected: 'byPage' },
+    { rows: [], mode: 'byPage', maxRows: 2, expected: undefined },
+    { rows: makeRows(1), mode: 'auto', maxRows: 2, expected: undefined },
+  ]) {
+    await withMockAnalyticsPages(new Map([[0, scenario.rows]]), async (startRows) => {
+      const result = await querySearchAnalyticsPaginated('token', 'sc-domain:example.com', baseQuery, { maxRows: scenario.maxRows });
+      assert.equal(result.responseAggregationType, scenario.expected);
+      assert.deepEqual(startRows, [0]);
+    }, new Map([[0, scenario.mode]]));
+  }
 });
 
 test('paginator requests an empty page after exactly full pages', async () => {
@@ -104,9 +286,9 @@ test('paginator reports when its local safety ceiling is reached', async () => {
   await withMockAnalyticsPages(
     new Map([
       [0, fullPage],
-      [SEARCH_ANALYTICS_PAGE_SIZE, fullPage],
-      [SEARCH_ANALYTICS_PAGE_SIZE * 2, fullPage],
-      [SEARCH_ANALYTICS_PAGE_SIZE * 3, fullPage],
+      [SEARCH_ANALYTICS_PAGE_SIZE, makeRows(SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE)],
+      [SEARCH_ANALYTICS_PAGE_SIZE * 2, makeRows(SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE * 2)],
+      [SEARCH_ANALYTICS_PAGE_SIZE * 3, makeRows(SEARCH_ANALYTICS_PAGE_SIZE, SEARCH_ANALYTICS_PAGE_SIZE * 3)],
     ]),
     async (startRows) => {
       const result = await querySearchAnalyticsPaginated(
@@ -346,4 +528,33 @@ test('oversized first source row still provides a progressing continuation curso
   const continuation = windowSourceRows(['next-row'], 43, 2, false);
   assert.deepEqual(continuation.items, ['next-row']);
   assert.equal(continuation.resultPage.has_more, false);
+});
+
+test('source windows never advertise a continuation beyond the signed 32-bit offset', () => {
+  const max = 2_147_483_647;
+  const last = windowSourceRows(['last'], max, 1, true, max + 1);
+  assert.deepEqual(last.items, ['last']);
+  assert.equal(last.resultPage.next_start_row, undefined);
+  assert.equal(last.resultPage.has_more, false);
+  assert.equal(last.resultPage.truncated, true);
+  assert.equal(last.resultPage.offset_exhausted, true);
+
+  const prior = windowSourceRows(['prior'], max - 1, 1, true, max);
+  assert.equal(prior.resultPage.next_start_row, max);
+  assert.equal(prior.resultPage.has_more, true);
+  assert.equal(prior.resultPage.offset_exhausted, undefined);
+
+  const oversized = windowSourceRows(['x'.repeat(48_000)], max, 1, false);
+  assert.deepEqual(oversized.items, []);
+  assert.equal(oversized.resultPage.byte_limit_reached, true);
+  assert.equal(oversized.resultPage.next_start_row, undefined);
+  assert.equal(oversized.resultPage.offset_exhausted, true);
+
+  const filtered = windowSourceRows([], max, 1, true, max + 1, []);
+  assert.equal(filtered.resultPage.offset_exhausted, true);
+  assert.equal(filtered.resultPage.next_start_row, undefined);
+
+  const terminal = windowSourceRows([], max, 1, false);
+  assert.equal(terminal.resultPage.offset_exhausted, undefined);
+  assert.equal(terminal.resultPage.truncated, false);
 });

@@ -32,6 +32,8 @@ const tokenEncryptionKeyPattern =
 if (
   !tokenEncryptionKeyPattern.test(tokenEncryptionKey)
   || Buffer.from(tokenEncryptionKey, 'base64').byteLength !== 32
+  // Buffer's decoder ignores unused padding bits; require the canonical text.
+  || Buffer.from(tokenEncryptionKey, 'base64').toString('base64') !== tokenEncryptionKey
 ) {
   console.error(
     `[mcp-gsc] Invalid TOKEN_ENCRYPTION_KEY: expected a valid base64-encoded 32-byte (256-bit) AES key. See SETUP.md for local launcher configuration. Generate one with: ${tokenEncryptionKeyGenerationCommand}`,
@@ -44,6 +46,11 @@ if (bindIp !== '127.0.0.1' && bindIp !== '0.0.0.0') {
   console.error(
     '[mcp-gsc] Invalid MCP_GSC_BIND_IP: expected 127.0.0.1 (safe local default) or 0.0.0.0 (explicit container/network binding).',
   );
+  process.exit(1);
+}
+const accessMode = process.env.GSC_ACCESS_MODE;
+if (accessMode && accessMode !== 'readonly' && accessMode !== 'readwrite') {
+  console.error('[mcp-gsc] Invalid GSC_ACCESS_MODE: expected readonly or readwrite. See SETUP.md.');
   process.exit(1);
 }
 // Validate before constructing URLs or spawning Wrangler. PORT comes from the
@@ -89,6 +96,15 @@ for (const name of forwardedVariables) {
 console.error(`[mcp-gsc] Local MCP endpoint: ${mcpUrl}`);
 console.error(`[mcp-gsc] Google OAuth redirect URI: ${googleRedirectUri}`);
 console.error(`[mcp-gsc] Local state directory: ${stateDir}`);
+
+// Configuration-only preflight must not resolve or start Wrangler, open a port,
+// access stored tokens, or contact Google.
+if (process.argv.slice(2).includes('--check-config')) {
+  console.error(`[mcp-gsc] Bind address: ${bindIp}`);
+  console.error(`[mcp-gsc] GSC_ACCESS_MODE: ${accessMode || 'not explicitly set (choose readonly for reporting)'}`);
+  console.error('[mcp-gsc] Configuration syntax passed. No server started. Google OAuth credentials, property access, and port availability are not verified.');
+  process.exit(0);
+}
 
 const wranglerCli = createRequire(import.meta.url).resolve('wrangler');
 const child = spawn(process.execPath, [wranglerCli, ...args], { stdio: 'inherit' });

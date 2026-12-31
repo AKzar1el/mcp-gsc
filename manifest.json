@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "mcp-gsc",
   "display_name": "Google Search Console MCP",
-  "version": "0.4.41",
+  "version": "0.5.0",
   "description": "Self-hostable MCP server for Google Search Console, with bring-your-own Google OAuth. Runs on Cloudflare Workers.",
   "author": {
     "name": "AKzar1el",
@@ -38,6 +38,10 @@
     {
       "name": "analytics.query",
       "description": "Impressions, clicks, CTR, and average position over a date range — broken down by query, page, country, device, date, or search appearance. Google can return only top rows and does not guarantee every data row. The current documented API does not expose dedicated Generative AI or web multimodal performance-report selectors."
+    },
+    {
+      "name": "diagnostics.incident_timeline",
+      "description": "Build a bounded read-only daily incident timeline with observed-versus-omitted days, explicit baseline and incident windows, and conservative change-point evidence."
     },
     {
       "name": "insights.page_queries",
@@ -81,7 +85,7 @@
     },
     {
       "name": "insights.quick_wins",
-      "description": "Find high-impression query/page rows whose Search Console average position falls in the configured opportunity range; average position is not a literal current rank."
+      "description": "Find high-impression query/page rows whose Search Console average position falls in the configured opportunity range; average position is not a literal current rank. Optional include_page_summary groups qualifying observed rows by exact page, not true page totals."
     },
     {
       "name": "insights.cannibalization",
@@ -109,7 +113,11 @@
     },
     {
       "name": "analytics.compare",
-      "description": "Compare search performance across two date ranges."
+      "description": "Compare search performance across two date ranges, including eligible Google-native branded categories and potentially overlapping Search appearance categories."
+    },
+    {
+      "name": "diagnostics.query_page_shift",
+      "description": "Diagnose observed query, page and query-page visibility shifts across two explicit windows. Compares exact matched keys; treats one-sided missing keys as unknown rather than zero. Bounded, read-only Search Analytics requests."
     },
     {
       "name": "reports.weekly_digest",

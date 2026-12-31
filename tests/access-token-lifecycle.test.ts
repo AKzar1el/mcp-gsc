@@ -75,7 +75,7 @@ function installDigestAnalyticsMock(
       clicks: number;
       impressions: number;
       ctr: number;
-      position: number;
+      position?: number;
     }>;
   } = {},
 ): () => void {
@@ -244,6 +244,57 @@ test('GoogleAccessTokenLifecycle ignores a stale revoked-grant failure after rec
   assert.deepEqual(await Promise.all([oldRequest, newRequest]), ['new-access', 'new-access']);
   assert.equal(await fixture.lifecycle.getAccessToken('user-a'), 'new-access');
   assert.deepEqual(refreshedGrants, ['old-grant', 'new-grant']);
+});
+
+test('GoogleAccessTokenLifecycle joins the replacement grant after a stale storage failure', async () => {
+  let reads = 0;
+  let rejectOld!: (error: Error) => void;
+  let resolveNew!: (tokens: { access_token: string; expires_in: number }) => void;
+  let newStarted!: () => void;
+  const newStartedPromise = new Promise<void>((resolve) => { newStarted = resolve; });
+  const refreshedGrants: string[] = [];
+  const fixture = createLifecycle({
+    getDecryptedRefreshToken: async () => {
+      reads += 1;
+      if (reads === 1) return new Promise((_resolve, reject) => { rejectOld = reject; });
+      return 'new-grant';
+    },
+    refreshAccessToken: async (refreshToken) => {
+      refreshedGrants.push(refreshToken);
+      newStarted();
+      return new Promise((resolve) => { resolveNew = resolve; });
+    },
+  });
+
+  const oldRequest = fixture.lifecycle.getAccessToken('user-a');
+  fixture.lifecycle.invalidate('user-a');
+  const newRequest = fixture.lifecycle.getAccessToken('user-a');
+  await newStartedPromise;
+  const results = Promise.all([oldRequest, newRequest]);
+  rejectOld(new Error('stale credential read failed'));
+  resolveNew({ access_token: 'new-access', expires_in: 3_600 });
+
+  assert.deepEqual(await results, ['new-access', 'new-access']);
+  assert.equal(await fixture.lifecycle.getAccessToken('user-a'), 'new-access');
+  assert.equal(reads, 2);
+  assert.deepEqual(refreshedGrants, ['new-grant']);
+});
+
+test('GoogleAccessTokenLifecycle propagates current storage errors and permits a later retry', async () => {
+  let reads = 0;
+  const fixture = createLifecycle({
+    getDecryptedRefreshToken: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('current credential read failed');
+      return 'refresh-token';
+    },
+  });
+
+  await assert.rejects(fixture.lifecycle.getAccessToken('user-a'), /current credential read failed/);
+  assert.equal(fixture.refreshCalls, 0);
+  assert.equal(await fixture.lifecycle.getAccessToken('user-a'), 'access-token-1');
+  assert.equal(reads, 2);
+  assert.equal(fixture.refreshCalls, 1);
 });
 
 test('GoogleAccessTokenLifecycle gives reconnect guidance without deleting stored credentials', async () => {
@@ -458,6 +509,69 @@ test('weekly digest reports only the distinct queries actually seen in both boun
   }
 });
 
+test('weekly digest distinguishes diagnostic-only overlap from comparable search opportunities', async () => {
+  const row = (query: string) => ({
+    keys: [query], clicks: 1, impressions: 25, ctr: 0.04, position: 8,
+  });
+  const restoreFetch = installDigestAnalyticsMock([row('site:example.com'), row('current-only')], {
+    previousQueryRows: [row('site:example.com'), row('previous-only')],
+    currentTotals: { clicks: 11, impressions: 110, ctr: 0.1, position: 8 },
+    previousTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 8 },
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Returned query-row overlap:.*2 distinct current-week queries, 2 previous-week queries, 1 observed in both/);
+    assert.match(digest, /0 shared non-operator queries/);
+    assert.match(digest, /Query trends not comparable/);
+    assert.match(digest, /Aggregate changes are below the report thresholds/);
+    assert.doesNotMatch(digest, /Aggregate site totals are stable/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest excludes blank query identities and page labels from finalized evidence', async () => {
+  const row = (key: string, impressions: number) => ({
+    keys: [key], clicks: 0, impressions, ctr: 0, position: 8,
+  });
+  const totals = { clicks: 0, impressions: 200, ctr: 0, position: 8 };
+  const restoreFetch = installDigestAnalyticsMock([row('   ', 150), row('current topic', 50)], {
+    previousQueryRows: [row('   ', 150), row('previous topic', 50)],
+    currentPageRows: [row('   ', 150), row('https://example.com/guide', 50)],
+    currentTotals: totals,
+    previousTotals: totals,
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Returned query-row overlap:.*1 distinct current-week queries, 1 previous-week queries, 0 observed in both/);
+    assert.match(digest, /Query trends not comparable/);
+    const pages = digest.split('## Your top pages this week')[1]?.split('## What to do this week')[0] ?? '';
+    assert.match(pages, /guide/);
+    assert.doesNotMatch(pages, /150 (?:impressions|times shown)/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest distinguishes unidentified page rows from a missing response', async () => {
+  const restoreFetch = installDigestAnalyticsMock([], {
+    currentPageRows: [{ keys: ['   '], clicks: 0, impressions: 40, ctr: 0, position: 8 }],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    assert.match(digest, /Page-level rows were returned without an identified page/i);
+    assert.doesNotMatch(digest, /No page-level rows were returned|### Returned pages with impressions but no clicks/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest surfaces only observed current-only query examples without inventing new demand', async () => {
   const row = (query: string, impressions: number) => ({
     keys: [query], clicks: 1, impressions, ctr: 1 / impressions, position: 9,
@@ -546,8 +660,13 @@ test('weekly digest queries only finalized Search Console data for all five repo
     return originalMockFetch(input, init);
   };
   try {
-    await generateWeeklyDigest(createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10');
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/',
+      '2026-08-10', undefined, '2026-08-13',
+    );
     assert.deepEqual(dataStates, Array(5).fill('final'));
+    assert.match(digest, /Finalized-only Search Analytics/i);
+    assert.doesNotMatch(digest, /Preliminary snapshot|numbers may still shift/i);
   } finally {
     restoreFetch();
   }
@@ -848,6 +967,7 @@ test('weekly digest honors explicit recent dates as preliminary snapshots withou
     assert.deepEqual(requestedDataStates, Array(3).fill('all'));
     assert.deepEqual([...new Set(requestStartDates)].length, 1);
     assert.match(digest, /preliminary Search Console data/i);
+    assert.doesNotMatch(digest, /Finalized-only Search Analytics/i);
     assert.match(digest, /12 clicks/i);
     assert.match(digest, /80 impressions/i);
     assert.ok(digest.includes('[**https://example\\.com/page**](https://example.com/page): 3 clicks, 30 impressions'));
@@ -890,9 +1010,11 @@ test('preliminary weekly digest retains returned page and query evidence when ag
     assert.equal(request.dataState, 'all');
     dimensions.push(request.dimensions?.[0] ?? 'totals');
     const rows = request.dimensions?.[0] === 'page'
-      ? [{ keys: ['https://example.com/de/guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
+      ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 9 },
+          { keys: ['https://example.com/de/guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
       : request.dimensions?.[0] === 'query'
-        ? [{ keys: ['example guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
+        ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 9 },
+            { keys: ['example guide'], clicks: 2, impressions: 25, ctr: 0.08, position: 9 }]
         : [];
     return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
   };
@@ -907,6 +1029,7 @@ test('preliminary weekly digest retains returned page and query evidence when ag
     assert.match(digest, /https:\/\/example\.com\/de\/guide/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /example guide: 2 clicks, 25 impressions/);
+    assert.doesNotMatch(digest, /777 impressions/);
     assert.doesNotMatch(digest, /## Available current-week metrics|## What changed this week|## What to do this week/);
   } finally {
     globalThis.fetch = originalFetch;
@@ -919,9 +1042,11 @@ test('finalized weekly digest retains observed page and query rows without aggre
     const request = JSON.parse(String(init?.body)) as { dimensions?: string[]; startDate: string };
     const isCurrent = request.startDate === '2026-08-04';
     const rows = isCurrent && request.dimensions?.[0] === 'page'
-      ? [{ keys: ['https://example.com/guide'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
+      ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 8 },
+          { keys: ['https://example.com/guide'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
       : isCurrent && request.dimensions?.[0] === 'query'
-        ? [{ keys: ['guide topic'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
+        ? [{ keys: ['   '], clicks: 0, impressions: 777, ctr: 0, position: 8 },
+            { keys: ['guide topic'], clicks: 3, impressions: 30, ctr: 0.1, position: 8 }]
         : [];
     return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
   };
@@ -930,11 +1055,52 @@ test('finalized weekly digest retains observed page and query rows without aggre
       createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, '2026-08-14',
     );
     assert.match(digest, /no aggregate Search Analytics row/i);
+    assert.match(digest, /Finalized-only Search Analytics/i);
     assert.match(digest, /Selected returned page rows \(not exhaustive\)/);
     assert.match(digest, /example\.com\/guide/);
+    assert.match(digest, /example\.com\/guide[^\n]*CTR 10\.0%, average Search Console position 8\.0/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /guide topic: 3 clicks, 30 impressions/);
+    assert.doesNotMatch(digest, /777 impressions/);
+    assert.doesNotMatch(digest, /## Available aggregate metrics/);
     assert.doesNotMatch(digest, /## What changed this week|## What to do this week|\b0 clicks|\b0 impressions/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('finalized weekly digest preserves the one observed aggregate without inventing a comparison', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const observedStart of ['2026-08-04', '2026-07-28']) {
+      let analyticsCalls = 0;
+      const current = observedStart === '2026-08-04';
+      globalThis.fetch = async (_input, init) => {
+        analyticsCalls++;
+        const request = JSON.parse(String(init?.body)) as { dimensions?: string[]; startDate: string };
+        const rows = request.startDate === observedStart && !request.dimensions?.length
+          ? [current
+              ? { clicks: 12, impressions: 80, ctr: 0.15, position: 7.5 }
+              : { clicks: 0, impressions: 0, ctr: 0, position: 0 }]
+          : [];
+        return new Response(JSON.stringify({ rows }), { headers: { 'content-type': 'application/json' } });
+      };
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, '2026-08-14', '/guide/',
+      );
+      assert.equal(analyticsCalls, 5);
+      assert.match(digest, /Page URL filter/);
+      assert.match(digest, /## Available aggregate metrics \(no comparison\)/);
+      if (current) {
+        assert.match(digest, /Current week \(2026-08-04 to 2026-08-10\): 12 clicks, 80 impressions, CTR 15\.0%, average position 7\.5/);
+        assert.doesNotMatch(digest, /Previous week \(/);
+      } else {
+        assert.match(digest, /Previous week \(2026-07-28 to 2026-08-03\): 0 clicks, 0 impressions, CTR unavailable \(zero recorded impressions\), average position unavailable/);
+        assert.doesNotMatch(digest, /Current week \(/);
+      }
+      assert.match(digest, /comparison and SEO action recommendation are withheld/);
+      assert.doesNotMatch(digest, /## What changed this week|## What to do this week|% vs last week/);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1150,6 +1316,79 @@ test('weekly digest does not assign a cause from sitewide average-position movem
   }
 });
 
+test('weekly digest prioritizes material aggregate losses over isolated gains', async () => {
+  for (const withRisingQuery of [false, true]) {
+    const restoreFetch = installDigestAnalyticsMock(withRisingQuery ? [
+      { keys: ['rising query'], clicks: 8, impressions: 80, ctr: 0.1, position: 12 },
+    ] : [], {
+      currentTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 6 },
+      previousTotals: { clicks: 100, impressions: 1000, ctr: 0.1, position: 12 },
+      previousQueryRows: withRisingQuery ? [
+        { keys: ['rising query'], clicks: 1, impressions: 20, ctr: 0.05, position: 14 },
+      ] : [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      );
+      const action = digest.split('## What to do this week')[1] ?? '';
+      assert.match(action, /Investigate the decline in recorded search traffic/);
+      assert.match(action, /1000 to 100 impressions|1,000 to 100 impressions/);
+      assert.match(action, /100 to 10 clicks/);
+      assert.match(action, /does not establish the cause/);
+      assert.doesNotMatch(action, /Your average Search Console position improved|One of your queries is gaining clicks/);
+      assert.match(digest, /### Site-level changes/);
+      assert.match(digest, /fewer search impressions this week \(-90%\)/i);
+      assert.match(digest, /available query rows do not establish which queries drove the change/);
+      if (withRisingQuery) assert.match(digest, /Searches gaining traction/);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
+test('weekly digest describes material changes as scoped when filters or a non-Web surface are selected', async () => {
+  for (const [pageContains, searchType] of [['/de/', 'web'], [undefined, 'image']] as const) {
+    const restoreFetch = installDigestAnalyticsMock([], {
+      currentTotals: { clicks: 10, impressions: 100, ctr: 0.1, position: 6 },
+      previousTotals: { clicks: 100, impressions: 1000, ctr: 0.1, position: 12 },
+      currentPageRows: [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+        undefined, '2026-08-15', pageContains, searchType,
+      );
+      assert.match(digest, /### Selected-scope changes/);
+      assert.match(digest, /The selected scope recorded fewer search impressions this week \(-90%\)/);
+      assert.doesNotMatch(digest, /### Site-level changes|Your overall numbers|Your site recorded fewer search impressions/);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
+test('weekly digest keeps a zero-click recommendation within its selected URL scope', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['seo tools'], clicks: 0, impressions: 100, ctr: 0, position: 8 },
+  ], {
+    currentTotals: { clicks: 0, impressions: 100, ctr: 0, position: 8 },
+    previousTotals: { clicks: 2, impressions: 100, ctr: 0.02, position: 8 },
+    currentPageRows: [],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      undefined, '2026-08-15', '/de/',
+    );
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(action, /The selected scope recorded search impressions but no clicks/);
+    assert.doesNotMatch(action, /Your site recorded search impressions but no clicks/);
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest does not claim an average-position change when either aggregate omits position', async () => {
   const stableMetrics = { clicks: 10, impressions: 100, ctr: 0.1 };
   for (const missingPeriod of ['current', 'previous'] as const) {
@@ -1168,6 +1407,58 @@ test('weekly digest does not claim an average-position change when either aggreg
     } finally {
       restoreFetch();
     }
+  }
+});
+
+test('weekly digest withholds aggregate position comparisons without an impression base', async () => {
+  for (const emptyPeriod of ['current', 'previous'] as const) {
+    const empty = { clicks: 0, impressions: 0, ctr: 0, position: 25 };
+    const measured = { clicks: 5, impressions: 100, ctr: 0.05, position: 8 };
+    const restoreFetch = installDigestAnalyticsMock([], {
+      currentTotals: emptyPeriod === 'current' ? empty : measured,
+      previousTotals: emptyPeriod === 'previous' ? empty : measured,
+      currentPageRows: [],
+    });
+    try {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+      );
+      assert.match(digest, /Average Search Console position:.*\(no comparison available\)/);
+      assert.doesNotMatch(digest, /Average Search Console position:.*25\.0/);
+      assert.doesNotMatch(digest, /average Search Console position (?:improved|worsened) by/i);
+    } finally {
+      restoreFetch();
+    }
+  }
+});
+
+test('weekly digest preserves query movers without displaying unmeasurable positions', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['zero impression mover'], clicks: 0, impressions: 0, ctr: 0, position: 25 },
+    { keys: ['zero position mover'], clicks: 9, impressions: 130, ctr: 9 / 130, position: 0 },
+    { keys: ['measured mover'], clicks: 9, impressions: 130, ctr: 9 / 130, position: 8.5 },
+  ], {
+    currentTotals: { clicks: 18, impressions: 260, ctr: 18 / 260, position: 8.5 },
+    previousTotals: { clicks: 17, impressions: 260, ctr: 17 / 260, position: 8.5 },
+    previousQueryRows: [
+      { keys: ['zero impression mover'], clicks: 15, impressions: 200, ctr: 15 / 200, position: 8 },
+      { keys: ['zero position mover'], clicks: 1, impressions: 30, ctr: 1 / 30, position: 9 },
+      { keys: ['measured mover'], clicks: 1, impressions: 30, ctr: 1 / 30, position: 9 },
+    ],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const lines = digest.split('\n');
+    for (const query of ['zero impression mover', 'zero position mover']) {
+      const mover = lines.find((line) => line.includes(query) && line.includes('clicks this week')) ?? '';
+      assert.match(mover, /clicks this week \(was \d+ last week\)/);
+      assert.doesNotMatch(mover, /Average position/);
+    }
+    assert.match(digest, /measured mover.*9 clicks this week.*Average position 8\.5/);
+  } finally {
+    restoreFetch();
   }
 });
 
@@ -1360,6 +1651,32 @@ test('weekly digest does not infer zero page impressions from an empty Pages res
   }
 });
 
+test('weekly digest preserves returned page CTR and impression-backed average position in final and preliminary reports', async () => {
+  const restoreFetch = installDigestAnalyticsMock([], {
+    currentPageRows: [
+      { keys: ['https://example.com/active'], clicks: 4, impressions: 80, ctr: 0.05, position: 7.25 },
+      { keys: ['https://example.com/missing-position'], clicks: 0, impressions: 20, ctr: 0 },
+      { keys: ['https://example.com/no-impressions'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+    ],
+  });
+  try {
+    for (const today of ['2026-08-13', '2026-08-11']) {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, today,
+      );
+      assert.match(digest, /active[^\n]*CTR 5\.0%, average Search Console position 7\.3/);
+      assert.match(digest, /missing-position[^\n]*CTR 0\.0%, average Search Console position unavailable/);
+      assert.match(digest, /no-impressions[^\n]*CTR unavailable \(zero recorded impressions\), average Search Console position unavailable/);
+      if (today === '2026-08-11') {
+        assert.match(digest, /Preliminary snapshot/);
+        assert.doesNotMatch(digest, /### Returned pages with impressions but no clicks/);
+      }
+    }
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest flags only returned pages with observed impressions but no clicks', async () => {
   const restoreFetch = installDigestAnalyticsMock([], {
     currentTotals: { clicks: 11, impressions: 560, ctr: 11 / 560, position: 8 },
@@ -1377,6 +1694,9 @@ test('weekly digest flags only returned pages with observed impressions but no c
     const section = digest.split('### Returned pages with impressions but no clicks')[1]?.split('## What to do this week')[0] ?? '';
     assert.match(section, /high-signal.*70 impressions/);
     assert.match(section, /low-signal.*35 impressions/);
+    assert.match(section, /high-signal[^\n]*average Search Console position 12\.0/);
+    assert.match(section, /low-signal[^\n]*average Search Console position 14\.0/);
+    assert.match(section, /not a live rank/);
     assert.ok(section.indexOf('high-signal') < section.indexOf('low-signal'));
     assert.doesNotMatch(section, /active|no-impressions/);
     assert.match(section, /returned page rows.*not exhaustive/i);
@@ -1517,6 +1837,51 @@ test('weekly digest does not present operator-only diagnostics as zero-click opp
     );
     assert.doesNotMatch(digest, /### Returned search queries with impressions but no clicks/);
     assert.match(digest, /visible query rows are search-operator checks/i);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest prioritizes real query movers before truncating the diagnostic-heavy sample', async () => {
+  const row = (query: string, clicks: number) => ({
+    keys: [query], clicks, impressions: 200, ctr: clicks / 200, position: 15,
+  });
+  const diagnostics = ['site:a.example', 'site:b.example', 'inurl:guide', 'intitle:guide', '  site:c.example', '   '];
+  const restoreFetch = installDigestAnalyticsMock([
+    ...diagnostics.map((query) => row(query, 1)), row('technical seo', 5),
+  ], {
+    currentTotals: { clicks: 11, impressions: 1400, ctr: 11 / 1400, position: 15 },
+    previousTotals: { clicks: 325, impressions: 1400, ctr: 325 / 1400, position: 15 },
+    previousQueryRows: [...diagnostics.map((query) => row(query, 50)), row('technical seo', 25)],
+  });
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const movers = digest.split('### Searches losing traction')[1]?.split('##')[0] ?? '';
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(movers, /technical seo.*5 clicks this week/);
+    assert.doesNotMatch(movers, /site:|inurl:|intitle:/);
+    assert.match(action, /filter to 'technical seo'/);
+  } finally {
+    restoreFetch();
+  }
+});
+
+test('weekly digest withholds query-specific zero-click advice when no identified query has impressions', async () => {
+  const restoreFetch = installDigestAnalyticsMock([
+    { keys: ['   '], clicks: 0, impressions: 20, ctr: 0, position: 8 },
+    { keys: ['unobserved query'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+    { keys: ['site:example.com'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+  ]);
+  try {
+    const digest = await generateWeeklyDigest(
+      createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10',
+    );
+    const action = digest.split('## What to do this week')[1] ?? '';
+    assert.match(action, /without usable zero-click query evidence/i);
+    assert.match(action, /no identified query with observed impressions and zero clicks/i);
+    assert.doesNotMatch(action, /filter to '|visible query rows are search-operator checks/i);
   } finally {
     restoreFetch();
   }

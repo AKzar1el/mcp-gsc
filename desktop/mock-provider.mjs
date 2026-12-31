@@ -13,6 +13,7 @@ globalThis.fetch=async (input, init={})=>{
   assert.equal(new Headers(init.headers).get('authorization'),'Bearer test-access');
   const p=decodeURIComponent(u.pathname);
   if(u.origin==='https://www.googleapis.com'&&method==='GET'){
+    if(p==='/webmasters/v3/sites'&&process.env.GSC_DESKTOP_TEST_SCENARIO==='revoked')return new Response('{}',{status:401});
     if(p==='/webmasters/v3/sites')return reply({siteEntry:[{siteUrl:site,permissionLevel:'siteOwner'}]});
     if(p==='/webmasters/v3/sites/'+site)return reply({siteUrl:site,permissionLevel:'siteOwner'});
     if(p==='/webmasters/v3/sites/'+site+'/sitemaps')return reply({sitemap:[{path:feed,type:'sitemap',errors:'0',warnings:'0'}]});
@@ -23,7 +24,8 @@ globalThis.fetch=async (input, init={})=>{
     return reply({rows:[{keys:['2026-01-01'],clicks:1,impressions:10,ctr:.1,position:3}],responseAggregationType:'byProperty'});
   }
   if(u.href==='https://searchconsole.googleapis.com/v1/urlInspection/index:inspect'&&method==='POST'){
-    assert.equal(JSON.parse(init.body).siteUrl,site);
+    const body=JSON.parse(init.body); assert.equal(body.siteUrl,site);
+    assert.ok(['de-CH','en-US'].includes(body.languageCode));
     return reply({inspectionResult:{indexStatusResult:{verdict:'PASS',coverageState:'Submitted and indexed'}}});
   }
   throw Error('Unexpected mock route: '+method+' '+u.origin+u.pathname);

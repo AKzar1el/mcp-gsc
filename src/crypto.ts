@@ -27,7 +27,8 @@ function decodeTokenEncryptionKey(base64Key: string): Uint8Array<ArrayBuffer> {
     throw new Error(TOKEN_ENCRYPTION_KEY_ERROR);
   }
 
-  if (keyBytes.byteLength !== 32) {
+  // Match the launcher: permissive decoders accept aliases with nonzero pad bits.
+  if (keyBytes.byteLength !== 32 || base64Encode(keyBytes) !== base64Key) {
     throw new Error(TOKEN_ENCRYPTION_KEY_ERROR);
   }
 

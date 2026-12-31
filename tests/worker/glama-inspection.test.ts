@@ -185,6 +185,67 @@ describe('Glama inspection mode', () => {
     expect(patternCount).toBeGreaterThan(0);
   });
 
+  it('advertises the complete observed content-decay evidence in tools/list', async () => {
+    const inspectionEnv: InspectionEnv = {
+      ...workerEnv,
+      GLAMA_INSPECTION_MODE: 'true',
+      GSC_ACCESS_MODE: 'readonly',
+    };
+    const reply = await callWorker(
+      request({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      inspectionEnv,
+    );
+    expect(reply.status).toBe(200);
+    const envelope = await readJsonRpc(reply);
+    const tools = (envelope.result as {
+      tools: Array<{ name: string; outputSchema?: { properties: Record<string, unknown>; required: string[] } }>;
+    }).tools;
+    const schema = tools.find((tool) => tool.name === 'insights.content_decay')?.outputSchema;
+    expect(schema?.required).toEqual(expect.arrayContaining([
+      'observed_click_loss', 'observed_click_gain', 'observed_decay_by_classification',
+    ]));
+    expect(schema?.properties.observed_click_gain).toMatchObject({
+      properties: { all_gaining_pages: { type: 'number' }, gaining_page_count: { type: 'integer' } },
+    });
+    expect(schema?.properties.observed_decay_by_classification).toMatchObject({
+      properties: {
+        likely_decay: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+        weak_insufficient_evidence: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+        improving_visibility_with_click_volatility: { properties: { page_count: { type: 'integer' }, click_loss: { type: 'number' } } },
+      },
+    });
+  });
+
+  it('advertises bounded incident change-point observations in tools/list', async () => {
+    const inspectionEnv: InspectionEnv = {
+      ...workerEnv,
+      GLAMA_INSPECTION_MODE: 'true',
+      GSC_ACCESS_MODE: 'readonly',
+    };
+    const reply = await callWorker(
+      request({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      inspectionEnv,
+    );
+    expect(reply.status).toBe(200);
+    const envelope = await readJsonRpc(reply);
+    expect(envelope).not.toHaveProperty('error');
+    const tools = (envelope.result as {
+      tools: Array<{ name: string; outputSchema?: { properties: Record<string, unknown> } }>;
+    }).tools;
+    const schema = tools.find((tool) => tool.name === 'diagnostics.incident_timeline')?.outputSchema;
+    const observationItems = { properties: { date: { type: 'string' }, impressions: { type: 'number' } } };
+    expect(schema?.properties.change_points).toMatchObject({
+      maxItems: 4,
+      items: {
+        required: expect.arrayContaining(['preceding_observations', 'following_observations']),
+        properties: {
+          preceding_observations: { minItems: 3, maxItems: 3, items: observationItems },
+          following_observations: { minItems: 2, maxItems: 2, items: observationItems },
+        },
+      },
+    });
+  });
+
   it('exposes guided prompts through the client-facing MCP protocol without provider access', async () => {
     const inspectionEnv: InspectionEnv = {
       ...workerEnv,
@@ -207,7 +268,9 @@ describe('Glama inspection mode', () => {
     expect(names).toEqual(expect.arrayContaining([
       'gsc-property-readiness-review',
       'gsc-weekly-client-report',
+      'gsc-visibility-incident-review',
       'gsc-sitemap-health-review',
+      'gsc-content-decay-review',
     ]));
     expect(prompts.every((prompt) => Boolean(prompt.description?.trim()))).toBe(true);
 
@@ -224,6 +287,81 @@ describe('Glama inspection mode', () => {
     const retrievedEnvelope = await readJsonRpc(retrieved);
     expect(retrievedEnvelope).not.toHaveProperty('error');
     expect(JSON.stringify(retrievedEnvelope.result)).toContain('sites.list');
+    const incident = await callWorker(
+      request({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'prompts/get',
+        params: { name: 'gsc-visibility-incident-review', arguments: {
+          site_url: 'sc-domain:example.com',
+          baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-07',
+          incident_start_date: '2026-10-08', incident_end_date: '2026-10-14',
+          countries: 'deu,AUT', devices: 'mobile,tablet',
+        } },
+      }),
+      inspectionEnv,
+    );
+    const incidentEnvelope = await readJsonRpc(incident);
+    expect(incidentEnvelope).not.toHaveProperty('error');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.incident_timeline');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('diagnostics.query_page_shift');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('preceding_observations and following_observations');
+    expect(JSON.stringify(incidentEnvelope.result)).toContain('not necessarily the first changed day');
+    const segmentIncident = await callWorker(
+      request({
+        jsonrpc: '2.0',
+        id: 33,
+        method: 'prompts/get',
+        params: { name: 'gsc-visibility-incident-review', arguments: {
+          site_url: 'sc-domain:example.com',
+          baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-03',
+          incident_start_date: '2026-10-11', incident_end_date: '2026-10-13',
+          search_type: 'webMultimodal', page_contains: '/de/', countries: 'deu,AUT', shift_detail: 'device',
+        } },
+      }),
+      inspectionEnv,
+    );
+    expect(segmentIncident.status).toBe(200);
+    const segmentEnvelope = await readJsonRpc(segmentIncident);
+    expect(segmentEnvelope).not.toHaveProperty('error');
+    const segmentGuidance = (segmentEnvelope.result as {
+      messages: Array<{ content: { text: string } }>;
+    }).messages[0].content.text;
+    const [segmentTimeline, segmentCompare] = segmentGuidance.split('\n')
+      .filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
+    expect(segmentCompare).toMatchObject({
+      dimension: 'device', search_type: 'webMultimodal', data_state: 'final',
+      start_date_a: '2026-10-11', end_date_a: '2026-10-13',
+      start_date_b: '2026-10-01', end_date_b: '2026-10-03',
+      dimension_filter_groups: segmentTimeline.dimension_filter_groups,
+    });
+    expect(segmentGuidance).toContain('two initial Analytics reads');
+    expect(segmentGuidance).not.toContain('diagnostics.query_page_shift');
+    const decay = await callWorker(
+      request({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'prompts/get',
+        params: { name: 'gsc-content-decay-review', arguments: {
+          site_url: 'sc-domain:example.com', compare_days: '14',
+          page_contains: '/de/', countries: 'deu,AUT', devices: 'mobile,tablet',
+          classification_filter: 'likely_decay', min_click_loss: '20',
+        } },
+      }),
+      inspectionEnv,
+    );
+    expect(decay.status).toBe(200);
+    const decayEnvelope = await readJsonRpc(decay);
+    expect(decayEnvelope).not.toHaveProperty('error');
+    const guidance = (decayEnvelope.result as {
+      messages: Array<{ content: { text: string } }>;
+    }).messages[0].content.text;
+    expect(guidance).toContain('insights.content_decay');
+    expect(guidance).toContain('preliminary_data_possible');
+    expect(guidance).toContain('"compare_days":14');
+    expect(guidance).toContain('"min_click_loss":20');
+    expect(guidance).toContain('"countries":["DEU","AUT"]');
+    expect(guidance).toContain('"devices":["mobile","tablet"]');
   });
 
   it('serves the MCP 2026-07-28 stateless lifecycle without initialize', async () => {

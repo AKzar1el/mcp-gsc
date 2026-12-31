@@ -86,10 +86,16 @@ export class GoogleAccessTokenLifecycle implements GoogleAccessTokenProvider {
 
   private async refreshAndCache(googleId: string): Promise<string> {
     const generation = this.authorizationGenerations.get(googleId) ?? 0;
-    const refreshToken = await this.dependencies.getDecryptedRefreshToken(
-      this.env,
-      googleId,
-    );
+    let refreshToken: string | null;
+    try {
+      refreshToken = await this.dependencies.getDecryptedRefreshToken(this.env, googleId);
+    } catch (err) {
+      // Reconnection can supersede an in-flight storage read as well as a refresh.
+      if ((this.authorizationGenerations.get(googleId) ?? 0) !== generation) {
+        return this.getAccessToken(googleId);
+      }
+      throw err;
+    }
     if ((this.authorizationGenerations.get(googleId) ?? 0) !== generation) {
       return this.getAccessToken(googleId);
     }

@@ -32,6 +32,8 @@ const ALL_TOOL_NAMES = [
   'indexing.remove',
   'indexing.list_pages',
   'analytics.compare',
+  'diagnostics.incident_timeline',
+  'diagnostics.query_page_shift',
   'reports.weekly_digest',
   'server.capabilities',
 ].map((name) => ({ name }));
@@ -116,6 +118,8 @@ test('read-only mode excludes every mutation while readwrite preserves the full 
     'insights.content_decay',
     'indexing.list_pages',
     'analytics.compare',
+    'diagnostics.incident_timeline',
+    'diagnostics.query_page_shift',
     'reports.weekly_digest',
     'server.capabilities',
   ]);

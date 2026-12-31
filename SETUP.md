@@ -215,6 +215,16 @@ To remove all three limits you must move the app to **Publishing status: In prod
 
 ## Troubleshooting
 
+**Check local launcher configuration without starting a server.** With the required environment variables already set, run the launcher from a source checkout:
+
+```bash
+node scripts/glama-start.mjs --check-config
+```
+
+For an installed package version that includes this option, use `npx -y @digestseo/mcp-gsc --check-config` instead. The check validates required variables, the canonical 32-byte encryption key, the explicit access mode, bind address, and port syntax. It prints the local MCP URL, exact Google OAuth redirect URI, state directory, and explicit access mode (or that it was not set), then exits 0 on success or 1 for invalid configuration. It does not print OAuth credentials or the encryption key. Explicitly select `GSC_ACCESS_MODE=readonly` for analytics-only use.
+
+The check does not start Wrangler, bind a port, create or read the local state directory, or call Google. Passing it does not prove that the port is free, the directory is writable, the Google credentials or registered callback are valid, or that the connected account can access a property. Start the launcher and complete the normal OAuth connection to verify those separately.
+
 - **`redirect_uri_mismatch`** — the redirect URI in Step 3 must match your Worker host exactly, including `https://` and the `/google/callback` path. Check for typos and trailing slashes.
 - **`Google did not return a refresh_token`** — you need a fresh consent. This server requests `access_type=offline` with `prompt=consent`, but if you've authorized before, remove the app from your [Google Account permissions](https://myaccount.google.com/permissions) and reconnect to force a new refresh token.
 - **"Google access revoked" after about a week** — that's the 7-day Testing-mode expiry from Step 7. Reconnect, or move the app to production.

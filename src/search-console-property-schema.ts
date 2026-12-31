@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasExplicitHttpAuthority } from './http-url-authority';
 
 export const SEARCH_CONSOLE_PROPERTY_DESCRIPTION =
   "The Search Console property identifier, exactly as returned by sites.list. The current Search Console API documents Domain properties as 'sc-domain:example.com' and URL-prefix properties as an HTTP or HTTPS URL with an optional path but no query or fragment, typically including the trailing slash, e.g. 'https://www.example.com/'. Search Console platform properties for social/video accounts are available in the Search Console UI, but Google has not documented an API siteUrl identifier contract for them; mcp-gsc therefore does not guess one. Call sites.list first if unsure.";
@@ -32,6 +33,7 @@ function isDomainPropertyIdentifier(value: string): boolean {
 
 function isUrlPrefixPropertyIdentifier(value: string): boolean {
   if (RAW_CONTROL_CHARACTER.test(value) || value !== value.trim() || /\s/.test(value) || /[?#\\]/.test(value)) return false;
+  if (!hasExplicitHttpAuthority(value)) return false;
   try {
     const parsed = new URL(value);
     return (

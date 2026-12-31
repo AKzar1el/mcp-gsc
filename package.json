@@ -1,6 +1,6 @@
 {
   "name": "@digestseo/mcp-gsc",
-  "version": "0.4.41",
+  "version": "0.5.0",
   "private": false,
   "main": "scripts/glama-start.mjs",
   "bin": {
@@ -23,6 +23,11 @@
   },
   "files": [
     "src",
+    "docs/agency-weekly-reporting.md",
+    "docs/agency-weekly-report-example.md",
+    "docs/visibility-incident-investigation.md",
+    "docs/indexing-triage-workflow.md",
+    "docs/windsurf.md",
     "scripts/glama-start.mjs",
     "wrangler.example.jsonc",
     ".dev.vars.example",
@@ -64,7 +69,7 @@
     "test:tool-rate-limits": "tsx --test tests/tool-rate-limit.test.ts",
     "test": "npm run typecheck && npm run test:metadata && npm run test:launcher && npm run test:oauth-state && npm run test:comparison && npm run test:annotations && npm run test:worker && npm run test:access-mode && npm run test:access-token-lifecycle && npm run test:analytics-response-metadata && npm run test:indexing-authorization && npm run test:indexing-eligibility && npm run test:insight-pagination && npm run test:tool-rate-limits && npm run test:unit",
     "test:metadata": "tsx --test tests/metadata.test.ts",
-    "test:unit": "tsx --test tests/unit.test.ts tests/google-success-bounds.test.ts tests/oauth-success-bounds.test.ts tests/sitemap-url-schema.test.ts",
+    "test:unit": "tsx --test tests/unit.test.ts tests/google-success-bounds.test.ts tests/oauth-success-bounds.test.ts tests/sitemap-url-schema.test.ts tests/incident-timeline.test.ts tests/query-page-shift.test.ts",
     "test:sitemap-url": "tsx --test tests/sitemap-url-schema.test.ts",
     "test:smoke": "node --test tests/smoke.test.mjs",
     "prepublishOnly": "npm test"
@@ -78,12 +83,12 @@
     "@cloudflare/workers-oauth-provider": "^0.10.3",
     "@modelcontextprotocol/server": "2.3.1",
     "agents": "0.29.0",
-    "wrangler": "^4.153.0",
+    "wrangler": "^4.171.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.4.8",
-    "@cloudflare/workers-types": "^5.20260919.1",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^5.20261201.1",
     "tsx": "^4.20.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"

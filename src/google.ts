@@ -4,6 +4,7 @@ import {
   type GscAccessMode,
 } from './access-mode';
 import { isValidCalendarDate } from './date-validation';
+import { SITEMAP_URL_SCHEMA } from './sitemap-url-schema';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -88,6 +89,7 @@ function googleErrorDetailsFromText(text: string): {
   message?: string;
   status?: string;
   quotaMetrics?: string[];
+  hasQuotaViolation?: boolean;
 } {
   try {
     const data = JSON.parse(text) as {
@@ -127,23 +129,41 @@ function googleErrorDetailsFromText(text: string): {
         })
         .filter((metric): metric is string => typeof metric === 'string')
       : [];
+    // A typed QuotaFailure is quota evidence even when the status is
+    // PERMISSION_DENIED and no legacy reason or metric is provided.
+    const hasQuotaViolation = Array.isArray(data.error?.details) &&
+      data.error.details.some((entry) =>
+        entry?.['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure' &&
+        Array.isArray(entry.violations) && entry.violations.some((violation) => {
+          const record = asUnknownRecord(violation);
+          return record !== undefined &&
+            ['subject', 'description', 'quotaMetric', 'quota_metric', 'quotaId', 'quota_id'].some((field) =>
+              typeof record[field] === 'string' && record[field].trim().length > 0);
+        }));
     return {
       reasons: [...legacyReasons, ...structuredReasons]
         .filter((reason): reason is string => typeof reason === 'string'),
       ...(typeof data.error?.message === 'string' ? { message: data.error.message } : {}),
       ...(typeof data.error?.status === 'string' ? { status: data.error.status } : {}),
       ...(quotaMetrics.length > 0 ? { quotaMetrics } : {}),
+      ...(hasQuotaViolation ? { hasQuotaViolation } : {}),
     };
   } catch {
     return { reasons: [] };
   }
 }
 
+function isSearchAnalyticsLoadQuotaError(details: ReturnType<typeof googleErrorDetailsFromText>): boolean {
+  return (details.message !== undefined &&
+    /Search Analytics load quota exceeded|quota exceeded for quota metric SearchAnalyticsLoad(?![\w./-])/i.test(details.message)) ||
+    (details.quotaMetrics?.some((metric) => /(?:^|\/)SearchAnalyticsLoad$/i.test(metric)) ?? false);
+}
+
 const GOOGLE_ERROR_MAX_BYTES = 16_384;
 
-async function readBoundedGoogleError(response: Response): Promise<string> {
+async function readGoogleErrorDiagnostic(response: Response): Promise<{ text: string; complete: boolean }> {
   const reader = response.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return { text: '', complete: true };
 
   const buffer = new Uint8Array(GOOGLE_ERROR_MAX_BYTES + 1);
   let received = 0;
@@ -174,20 +194,43 @@ async function readBoundedGoogleError(response: Response): Promise<string> {
   const text = new TextDecoder().decode(
     buffer.subarray(0, Math.min(received, GOOGLE_ERROR_MAX_BYTES)),
   );
-  return truncated ? `${text} [Google error body truncated]` : text;
+  return {
+    text: truncated ? `${text} [Google error body truncated]` : text,
+    complete: !truncated,
+  };
+}
+
+async function readBoundedGoogleError(response: Response): Promise<string> {
+  try {
+    return (await readGoogleErrorDiagnostic(response)).text;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    // The caller already has an HTTP rejection; a failed diagnostic must not
+    // turn it into an ambiguous transport failure, particularly for writes.
+    return '[Google error body unavailable]';
+  }
 }
 
 async function classifyGoogleReadResponse(
   response: Response,
 ): Promise<{ response: Response; retryable: boolean }> {
-  if (GOOGLE_READ_RETRYABLE_STATUSES.has(response.status)) {
-    return { response, retryable: true };
+  if (response.status !== 403 && response.status !== 429) {
+    return { response, retryable: GOOGLE_READ_RETRYABLE_STATUSES.has(response.status) };
   }
-  if (response.status !== 403) return { response, retryable: false };
 
-  // Consume the original 403 body once; cloning and parsing the whole stream
+  // Consume the original quota-error body once; cloning and parsing the whole stream
   // before error handling bypasses the diagnostic limit.
-  const text = await readBoundedGoogleError(response);
+  let text: string;
+  let bodyComplete: boolean;
+  try {
+    ({ text, complete: bodyComplete } = await readGoogleErrorDiagnostic(response));
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    // The HTTP status is already known. Do not lose quota/permission evidence
+    // or retry a potentially non-recoverable quota error as a network failure.
+    text = '[Google error body unavailable]';
+    bodyComplete = false;
+  }
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
@@ -196,11 +239,46 @@ async function classifyGoogleReadResponse(
     statusText: response.statusText,
     headers,
   });
-  const { reasons } = googleErrorDetailsFromText(text);
+  const details = googleErrorDetailsFromText(text);
   return {
     response: boundedResponse,
-    retryable: reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason)),
+    // An incomplete diagnostic can hide a non-retryable quota reason.
+    // Immediate retries cannot recover a short-term Search Analytics load limit.
+    retryable: bodyComplete && !isSearchAnalyticsLoadQuotaError(details) &&
+      (response.status === 429 || details.reasons.some((reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason))),
   };
+}
+
+function parseGoogleRetryDate(value: string, now: number): number | undefined {
+  // RFC 9110 accepts all three HTTP-date forms. Parse their calendar fields
+  // explicitly: Date.parse alone silently normalizes impossible dates.
+  const imf = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Za-z]{3}) (\d{4}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) GMT$/.exec(value);
+  const rfc850 = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Za-z]{3})-(\d{2}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) GMT$/.exec(value);
+  const asctime = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Za-z]{3}) {1,2}(\d{1,2}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d) (\d{4})$/.exec(value);
+  const parts = imf ?? rfc850;
+  if (!parts && !asctime) return undefined;
+  const day = Number(parts ? parts[1] : asctime![2]);
+  const monthName = parts ? parts[2] : asctime![1];
+  const month = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+    .indexOf(monthName.toLowerCase()) + 1;
+  if (month === 0) return undefined;
+  let year = Number(parts ? parts[3] : asctime![4]);
+  const time = parts ? parts[4] : asctime![3];
+  const calendarDate = (fullYear: number) =>
+    `${String(fullYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (rfc850) {
+    // Choose the most recent matching year no more than 50 years in the future,
+    // including the next century when that is inside the window.
+    const cutoff = new Date(now);
+    cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
+    const cutoffYear = cutoff.getUTCFullYear();
+    year += Math.floor(cutoffYear / 100) * 100;
+    if (year > cutoffYear || (year === cutoffYear &&
+        `${calendarDate(year)}T${time}.000Z` > cutoff.toISOString())) year -= 100;
+  }
+  const date = calendarDate(year);
+  if (!isValidCalendarDate(date)) return undefined;
+  return Date.parse(`${date}T${time}Z`);
 }
 
 function googleReadRetryDelayMs(response: Response, retryNumber: number): number | null {
@@ -212,30 +290,11 @@ function googleReadRetryDelayMs(response: Response, retryNumber: number): number
       const requestedDelay = Number(retryAfter) * 1_000;
       return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
     }
-    // RFC 9110 requires recipients to accept IMF-fixdate and both obsolete
-    // HTTP-date forms; don't interpret arbitrary date-like strings as delays.
-    const asctimeDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Za-z]{3} {1,2}\d{1,2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d \d{4}$/.test(retryAfter);
-    const rfc850Year = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Za-z]{3}-(\d{2}) (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d GMT$/.exec(retryAfter);
-    const httpDate = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Za-z]{3} \d{4} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d GMT$/.test(retryAfter) ||
-      rfc850Year !== null || asctimeDate;
-    if (httpDate) {
-      // asctime omits a zone but RFC 9110 mandates UTC, not local timezone.
-      const now = Date.now();
-      let parsed = Date.parse(asctimeDate ? `${retryAfter} GMT` : retryAfter);
-      if (rfc850Year) {
-        // Native date parsers can map 75 to 1975 even when 2075 is within
-        // RFC 9110's fifty-year future window relative to the current year.
-        const year = Math.floor(new Date(now).getUTCFullYear() / 100) * 100 + Number(rfc850Year[1]);
-        const withYear = (fullYear: number) => retryAfter.replace(/-\d{2}(?= \d{2}:\d{2}:\d{2} GMT$)/, `-${fullYear}`);
-        parsed = Date.parse(withYear(year));
-        const cutoff = new Date(now);
-        cutoff.setUTCFullYear(cutoff.getUTCFullYear() + 50);
-        if (parsed > cutoff.getTime()) parsed = Date.parse(withYear(year - 100));
-      }
+    const now = Date.now();
+    const parsed = parseGoogleRetryDate(retryAfter, now);
+    if (parsed !== undefined && Number.isFinite(parsed)) {
       const requestedDelay = Math.max(0, parsed - now);
-      if (Number.isFinite(requestedDelay)) {
-        return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
-      }
+      return requestedDelay <= GOOGLE_READ_MAX_DELAY_MS ? requestedDelay : null;
     }
   }
 
@@ -249,26 +308,52 @@ function isAbortError(error: unknown): boolean {
     'name' in error && error.name === 'AbortError';
 }
 
+class GoogleReadUnresolvedQuotaError extends Error {}
+
+interface GoogleReadResult {
+  response: Response;
+  providerQuotaObserved: boolean;
+}
+
 async function fetchGoogleRead(
   url: string,
   init?: RequestInit,
   beforeRetry?: () => Promise<void>,
-): Promise<Response> {
+): Promise<GoogleReadResult> {
   let lastNetworkError: unknown;
+  let providerQuotaObserved = false;
 
   for (let attempt = 1; attempt <= GOOGLE_READ_MAX_ATTEMPTS; attempt += 1) {
     // The caller must reserve quota before a second or later upstream attempt.
     // Keep this outside the fetch catch so a denied reservation is never retried.
-    if (attempt > 1) await beforeRetry?.();
+    if (attempt > 1) {
+      try {
+        await beforeRetry?.();
+      } catch (error) {
+        // A denied retry must not hide quota evidence from any earlier attempt.
+        // An intervening transient failure does not establish quota recovery.
+        if (providerQuotaObserved && !isAbortError(error) &&
+            !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
+          const message = error instanceof Error ? error.message : 'Google read retry reservation failed.';
+          throw new GoogleReadUnresolvedQuotaError(
+            `${message} Google reported a quota or rate-limit error before the retry was denied.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
+    }
     try {
       const providerResponse = await fetch(url, init);
       const { response, retryable } = await classifyGoogleReadResponse(providerResponse);
       if (!retryable || attempt === GOOGLE_READ_MAX_ATTEMPTS) {
-        return response;
+        return { response, providerQuotaObserved };
       }
 
       const delayMs = googleReadRetryDelayMs(response, attempt);
-      if (delayMs === null) return response;
+      if (delayMs === null) return { response, providerQuotaObserved };
+      // Only quota/rate-limit HTTP 403 responses reach the retry branch.
+      providerQuotaObserved ||= response.status === 429 || response.status === 403;
       try {
         await response.body?.cancel();
       } catch {
@@ -280,7 +365,17 @@ async function fetchGoogleRead(
       // request wastes time and charges additional shared quota reservations.
       if (isAbortError(error) || init?.signal?.aborted) throw error;
       lastNetworkError = error;
-      if (attempt === GOOGLE_READ_MAX_ATTEMPTS) throw error;
+      if (attempt === GOOGLE_READ_MAX_ATTEMPTS) {
+        if (providerQuotaObserved &&
+            !(error instanceof Error && error.message === GSC_ACCESS_REVOKED_MESSAGE)) {
+          const message = error instanceof Error ? error.message : 'Google read failed after network retries.';
+          throw new GoogleReadUnresolvedQuotaError(
+            `${message} Google reported a quota or rate-limit error before the retry chain failed.`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
       const delayMs = Math.min(
         GOOGLE_READ_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
         GOOGLE_READ_MAX_DELAY_MS,
@@ -335,7 +430,7 @@ export interface GoogleUserInfo {
 export async function fetchGoogleUserInfo(
   accessToken: string,
 ): Promise<GoogleUserInfo> {
-  const resp = await fetchGoogleRead(GOOGLE_USERINFO_URL, {
+  const { response: resp } = await fetchGoogleRead(GOOGLE_USERINFO_URL, {
     headers: { authorization: `Bearer ${accessToken}` },
   });
   if (!resp.ok) {
@@ -493,7 +588,7 @@ export async function listSites(
   accessToken: string,
   beforeRetry?: () => Promise<void>,
 ): Promise<SiteEntry[]> {
-  const resp = await fetchGoogleRead('https://www.googleapis.com/webmasters/v3/sites', {
+  const { response: resp } = await fetchGoogleRead('https://www.googleapis.com/webmasters/v3/sites', {
     headers: { authorization: `Bearer ${accessToken}` },
   }, beforeRetry);
   if (resp.status === 401) {
@@ -512,6 +607,14 @@ export async function listSites(
   if (!Array.isArray(entries) || !entries.every(isSiteEntry)) {
     throw new Error('Google Search Console sites.list response contains invalid siteEntry data.');
   }
+  const permissions = new Map<string, string>();
+  for (const entry of entries) {
+    const previous = permissions.get(entry.siteUrl);
+    if (previous !== undefined && previous !== entry.permissionLevel) {
+      throw new Error('Google Search Console sites.list returned conflicting permissions for the same property.');
+    }
+    permissions.set(entry.siteUrl, entry.permissionLevel);
+  }
   return entries;
 }
 
@@ -521,7 +624,7 @@ export async function getSite(
   beforeRetry?: () => Promise<void>,
 ): Promise<SiteEntry> {
   const encoded = encodeURIComponent(siteUrl);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -622,7 +725,8 @@ export function assertSearchAnalyticsFilterCompatible(
 
   if (
     filter.dimension === 'device' &&
-    !['DESKTOP', 'MOBILE', 'TABLET'].includes(filter.expression.toUpperCase())
+    (/[^A-Za-z]/.test(filter.expression) ||
+      !['DESKTOP', 'MOBILE', 'TABLET'].includes(filter.expression.toUpperCase()))
   ) {
     throw new Error(
       'Search Analytics exact device filters must use DESKTOP, MOBILE, or TABLET.',
@@ -818,15 +922,63 @@ export interface SearchAnalyticsRow {
 
 export type PositionedSearchAnalyticsRow = SearchAnalyticsRow & { position: number };
 
+/** Require an identified single-dimension row without changing its exact key. */
+export function hasIdentifiedSearchAnalyticsKey(
+  row: SearchAnalyticsRow,
+): row is SearchAnalyticsRow & { keys: [string] } {
+  return row.keys?.length === 1 && row.keys[0].trim() !== '';
+}
+
+/** Stable total ordering for exact provider keys, including distinct Unicode spellings. */
+export function compareExactSearchAnalyticsKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Normalize segment identifiers and hourly instants for identity only; preserve returned keys. */
+export function searchAnalyticsDimensionIdentity(dimension: SearchDimension, key: string): string {
+  if (dimension === 'hour' && validIncompleteHour(key)) {
+    // Offset spellings of the same instant identify the same hourly bucket;
+    // the two occurrences of a repeated DST hour remain distinct instants.
+    return String(Date.parse(key));
+  }
+  return dimension === 'country' || dimension === 'device' ? key.toUpperCase() : key;
+}
+
+function searchAnalyticsTupleIdentity(dimensions: SearchDimension[], keys: string[]): string {
+  return JSON.stringify(keys.map((key, index) => searchAnalyticsDimensionIdentity(dimensions[index], key)));
+}
+
 export function hasRecordedPosition(
   row: SearchAnalyticsRow,
 ): row is PositionedSearchAnalyticsRow {
   return row.position !== undefined;
 }
 
+/** A ranking inference needs a finite, one-based position and observed impressions. */
+function hasObservedAveragePosition(row: SearchAnalyticsRow): row is PositionedSearchAnalyticsRow {
+  return row.impressions > 0 && hasRecordedPosition(row) &&
+    Number.isFinite(row.position) && row.position >= 1;
+}
+
 export interface SearchAnalyticsResponseMetadata {
   first_incomplete_date?: string;
   first_incomplete_hour?: string;
+}
+
+/** Use the earliest calendar boundary, including explicit incomplete hours. */
+export function earliestIncompleteAnalyticsDate(metadata?: SearchAnalyticsResponseMetadata): string | undefined {
+  const date = metadata?.first_incomplete_date;
+  const hourDate = metadata?.first_incomplete_hour?.slice(0, 10);
+  return date === undefined || (hourDate !== undefined && hourDate < date) ? hourDate : date;
+}
+
+export function preliminaryAnalyticsDataPossible(
+  dataState: DataState | undefined,
+  endDate: string,
+  firstIncompleteDate?: string,
+): boolean {
+  return (dataState !== undefined && dataState !== 'final') ||
+    (firstIncompleteDate !== undefined && firstIncompleteDate <= endDate);
 }
 
 export interface SearchAnalyticsResponse {
@@ -877,6 +1029,22 @@ export interface PaginatedSearchAnalyticsResult {
   rows: SearchAnalyticsRow[];
   pagesFetched: number;
   localLimitReached: boolean;
+  /** Earliest incomplete calendar boundary across all observed provider pages. */
+  firstIncompleteDate?: string;
+  /** Concrete aggregation observed on a page contributing rows, if reported. */
+  responseAggregationType?: string;
+}
+
+export function assertComparableSearchAnalyticsAggregation(
+  first: PaginatedSearchAnalyticsResult,
+  second: PaginatedSearchAnalyticsResult,
+): void {
+  const firstMode = first.responseAggregationType;
+  const secondMode = second.responseAggregationType;
+  if (first.rows.length && second.rows.length && firstMode && secondMode
+      && firstMode !== 'auto' && secondMode !== 'auto' && firstMode !== secondMode) {
+    throw new Error('Search Analytics returned inconsistent response aggregation across periods; no comparable results are available.');
+  }
 }
 
 interface SearchAnalyticsPaginationOptions {
@@ -897,7 +1065,7 @@ export async function inspectUrl(
     siteUrl,
   };
   if (languageCode) body.languageCode = languageCode;
-  const resp = await fetchGoogleRead(
+  const { response: resp, providerQuotaObserved } = await fetchGoogleRead(
     'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',
     {
       method: 'POST',
@@ -914,7 +1082,15 @@ export async function inspectUrl(
   }
   if (!resp.ok) {
     const text = await readBoundedGoogleError(resp);
-    throw new Error(`URL inspection failed: ${resp.status} ${text}`);
+    const message = `URL inspection failed: ${resp.status} ${text}`;
+    // A terminal transient HTTP failure is not evidence that an earlier quota
+    // rejection has recovered. Keep the final status and diagnostic intact.
+    if (providerQuotaObserved && resp.status !== 429 && GOOGLE_READ_RETRYABLE_STATUSES.has(resp.status)) {
+      throw new GoogleReadUnresolvedQuotaError(
+        `${message} Google reported a quota or rate-limit error before the retry chain failed.`,
+      );
+    }
+    throw new Error(message);
   }
   const data = asUnknownRecord(await readBoundedGoogleSuccessJson<unknown>(resp, 'URL Inspection'));
   const inspectionResult = data?.inspectionResult;
@@ -1047,12 +1223,13 @@ export async function inspectUrlsSequentially(
         ? googleErrorDetailsFromText(message.slice(google403Prefix.length))
         : undefined;
       const isQuota403 = google403 !== undefined &&
-        (google403.status === 'RESOURCE_EXHAUSTED' ||
+        (google403.status === 'RESOURCE_EXHAUSTED' || google403.hasQuotaViolation ||
           google403.reasons.some(
             (reason) => GOOGLE_READ_RETRYABLE_403_REASONS.has(reason) ||
-              reason === 'quotaExceeded' || reason === 'RATE_LIMIT_EXCEEDED',
+              reason === 'quotaExceeded' || reason === 'QUOTA_EXCEEDED' || reason === 'RATE_LIMIT_EXCEEDED',
           ));
-      if (/^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
+      if (error instanceof GoogleReadUnresolvedQuotaError ||
+          /^URL inspection failed: 429(?:\s|$)/.test(message) || isQuota403) {
         quotaExhausted = true;
       }
     }
@@ -1081,7 +1258,9 @@ export interface SitemapEntry {
 
 function isSitemapEntry(value: unknown): value is SitemapEntry {
   const entry = asUnknownRecord(value);
-  if (!entry || typeof entry.path !== 'string' || !entry.path.trim()) {
+  // Provider paths must be usable as exact sitemap resource identifiers in
+  // subsequent MCP reads; never repair or normalize a returned URL.
+  if (!entry || !SITEMAP_URL_SCHEMA.safeParse(entry.path).success) {
     return false;
   }
   for (const field of ['lastSubmitted', 'lastDownloaded']) {
@@ -1155,7 +1334,7 @@ export async function listSitemaps(
   const query = sitemapIndex
     ? `?sitemapIndex=${encodeURIComponent(sitemapIndex)}`
     : '';
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}/sitemaps${query}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -1185,7 +1364,7 @@ export async function querySearchAnalytics(
 ): Promise<SearchAnalyticsResponse> {
   assertSearchAnalyticsQueryCompatible(body);
   const encoded = encodeURIComponent(siteUrl);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encoded}/searchAnalytics/query`,
     {
       method: 'POST',
@@ -1202,15 +1381,9 @@ export async function querySearchAnalytics(
   }
   if (!resp.ok) {
     const text = await readBoundedGoogleError(resp);
-    const { message, quotaMetrics } = googleErrorDetailsFromText(text);
     // Search Console also sends load-quota errors with a message but no legacy
     // error.errors[] reason. Do not misclassify unrelated permission denials.
-    const loadQuotaMessage = message !== undefined &&
-      /Search Analytics load quota exceeded|quota exceeded for quota metric SearchAnalyticsLoad(?![\w./-])/i.test(message);
-    const structuredLoadQuota = quotaMetrics?.some(
-      (metric) => /(?:^|\/)SearchAnalyticsLoad$/i.test(metric),
-    );
-    if (resp.status === 403 && (loadQuotaMessage || structuredLoadQuota)) {
+    if ((resp.status === 403 || resp.status === 429) && isSearchAnalyticsLoadQuotaError(googleErrorDetailsFromText(text))) {
       throw new Error(
         'Search Analytics load quota exceeded. Google recommends waiting about 15 minutes before retrying a short-term load-quota failure. If the error persists, reduce expensive page/query grouping or filtering, shorten the date range, and avoid repeatedly requesting the same data.',
       );
@@ -1229,6 +1402,108 @@ export async function querySearchAnalytics(
   if (rows.length > body.rowLimit) {
     throw new Error('Search Analytics response contains invalid rows: requested rowLimit exceeded.');
   }
+  const dateIndex = body.dimensions.indexOf('date');
+  if (dateIndex !== -1 && rows.some((row) => {
+    const date = row.keys![dateIndex];
+    return !isValidCalendarDate(date) || date < body.startDate || date > body.endDate;
+  })) {
+    throw new Error('Search Analytics response contains an invalid date dimension value outside the requested calendar scope.');
+  }
+  const hourIndex = body.dimensions.indexOf('hour');
+  if (hourIndex !== -1 && rows.some((row) => {
+    const hour = row.keys![hourIndex];
+    // Google returns offset date-times for hourly buckets. Preserve the local
+    // date and offset (including both occurrences of a repeated DST hour).
+    const date = hour.slice(0, 10);
+    return !validIncompleteHour(hour) || hour.slice(14, 19) !== '00:00' ||
+      date < body.startDate || date > body.endDate ||
+      (dateIndex !== -1 && row.keys![dateIndex] !== date);
+  })) {
+    throw new Error('Search Analytics response contains an invalid hour dimension value outside the requested calendar scope.');
+  }
+  const countryIndex = body.dimensions.indexOf('country');
+  if (countryIndex !== -1 && rows.some((row) => {
+    const country = row.keys![countryIndex];
+    // Validate the code shape, not ISO membership: Google also reports special
+    // three-letter codes such as unknown geography (ZZZ).
+    return country.length !== 3 || /[^A-Za-z]/.test(country);
+  })) {
+    throw new Error('Search Analytics response contains an invalid country dimension value.');
+  }
+  const deviceIndex = body.dimensions.indexOf('device');
+  if (deviceIndex !== -1 && rows.some((row) => {
+    const device = row.keys![deviceIndex];
+    return /[^A-Za-z]/.test(device) || !['DESKTOP', 'MOBILE', 'TABLET'].includes(device.toUpperCase());
+  })) {
+    throw new Error('Search Analytics response contains an invalid device dimension value.');
+  }
+  const brandedIndex = body.dimensions.indexOf('brandedClassification');
+  if (brandedIndex !== -1 && rows.some((row) => {
+    const classification = row.keys![brandedIndex];
+    return classification !== 'BRANDED' && classification !== 'NON_BRANDED';
+  })) {
+    throw new Error('Search Analytics response contains an invalid brandedClassification dimension value.');
+  }
+  // Exact page/query and branded classification filters are case-sensitive,
+  // country/device are not. Google substring filters are case-insensitive.
+  // Check only dimensions actually returned; hidden dimensions and RE2
+  // filters cannot be verified here. Reject inconsistent responses as a whole.
+  for (const group of body.dimensionFilterGroups ?? []) {
+    for (const filter of group.filters) {
+      const index = body.dimensions.indexOf(filter.dimension);
+      if (index === -1) continue;
+      if (filter.operator === 'contains' || filter.operator === 'notContains') {
+        // Google's Unicode case-folding semantics are unspecified. Only verify
+        // unambiguous ASCII comparisons instead of rejecting valid Unicode rows.
+        if (/[^\x00-\x7f]/.test(filter.expression)) continue;
+        const expression = filter.expression.toLowerCase();
+        if (rows.some((row) => {
+          const key = row.keys![index];
+          return !/[^\x00-\x7f]/.test(key) &&
+            key.toLowerCase().includes(expression) !== (filter.operator === 'contains');
+        })) {
+          throw new Error(`Search Analytics response contradicts a substring ${filter.dimension} filter; no reliable results are available.`);
+        }
+        continue;
+      }
+      const caseInsensitive = filter.dimension === 'country' || filter.dimension === 'device';
+      if ((!caseInsensitive && filter.dimension !== 'page' && filter.dimension !== 'query' &&
+           filter.dimension !== 'brandedClassification') ||
+          (filter.operator !== 'equals' && filter.operator !== 'notEquals')) continue;
+      const expression = caseInsensitive ? filter.expression.toUpperCase() : filter.expression;
+      if (rows.some((row) => {
+        const key = row.keys![index];
+        const matches = (caseInsensitive ? key.toUpperCase() : key) === expression;
+        return matches !== (filter.operator === 'equals');
+      })) {
+        throw new Error(`Search Analytics response contradicts an exact ${filter.dimension} filter; no reliable results are available.`);
+      }
+    }
+    for (const list of group.filterLists ?? []) {
+      const index = body.dimensions.indexOf(list.dimension);
+      if (index === -1) continue;
+      const allowed = new Set(list.expressions);
+      if (rows.some((row) => !allowed.has(row.keys![index].toUpperCase()))) {
+        throw new Error(`Search Analytics response contradicts a ${list.dimension} filter list; no reliable results are available.`);
+      }
+    }
+  }
+  // An ungrouped query has only one possible dimension tuple: the aggregate.
+  // Do not expose conflicting totals even when Google omits the keys field.
+  if (body.dimensions.length === 0 && rows.length > 1) {
+    throw new Error('Search Analytics returned multiple aggregate rows; no reliable totals are available.');
+  }
+  // Grouped rows must be unique by their complete ordered dimension tuple.
+  if (body.dimensions.length > 0) {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const tuple = searchAnalyticsTupleIdentity(body.dimensions, row.keys!);
+      if (seen.has(tuple)) {
+        throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+      }
+      seen.add(tuple);
+    }
+  }
   const rawMetadata = data.metadata === undefined ? undefined : asUnknownRecord(data.metadata);
   if ((data.metadata !== undefined && !rawMetadata) ||
       (data.responseAggregationType !== undefined &&
@@ -1240,6 +1515,12 @@ export async function querySearchAnalytics(
       (rawMetadata?.firstIncompleteHour !== undefined &&
         !validIncompleteHour(rawMetadata.firstIncompleteHour))) {
     throw new Error('Search Analytics response contains invalid metadata.');
+  }
+  // Google guarantees that explicit aggregation requests retain their mode.
+  // Empty pages contribute no metrics; omitted metadata remains compatible.
+  if (rows.length > 0 && body.aggregationType !== undefined && body.aggregationType !== 'auto' &&
+      data.responseAggregationType !== undefined && data.responseAggregationType !== body.aggregationType) {
+    throw new Error('Search Analytics response aggregation does not match the requested aggregation; no reliable results are available.');
   }
   const metadata: SearchAnalyticsResponseMetadata | undefined =
     rawMetadata === undefined
@@ -1253,7 +1534,11 @@ export async function querySearchAnalytics(
             : {}),
         };
   return {
-    rows,
+    // These surfaces have no ranking metric, even if a provider response
+    // includes a placeholder position field. Keep the other observed metrics.
+    rows: body.type === 'discover' || body.type === 'googleNews'
+      ? rows.map(({ position: _position, ...row }) => row)
+      : rows,
     ...(data.responseAggregationType !== undefined
       ? { responseAggregationType: data.responseAggregationType as string }
       : {}),
@@ -1280,6 +1565,7 @@ export async function querySearchAnalyticsPaginated(
   const maximumRows = Math.min(requestedMaximum, MAX_PAGINATED_SEARCH_ANALYTICS_ROWS);
 
   const rows: SearchAnalyticsRow[] = [];
+  const seenDimensionTuples = new Set<string>();
   let startRow = body.startRow ?? 0;
   const lastPossibleStartRow = startRow +
     Math.floor((maximumRows - 1) / SEARCH_ANALYTICS_PAGE_SIZE) * SEARCH_ANALYTICS_PAGE_SIZE;
@@ -1288,6 +1574,13 @@ export async function querySearchAnalyticsPaginated(
     throw new Error('Search Analytics pagination startRow window exceeds the nonnegative 32-bit limit.');
   }
   let pagesFetched = 0;
+  let observedAggregationType: string | undefined;
+  let firstIncompleteDate: string | undefined;
+  const result = (localLimitReached: boolean): PaginatedSearchAnalyticsResult => ({
+    rows, pagesFetched, localLimitReached,
+    ...(observedAggregationType === undefined ? {} : { responseAggregationType: observedAggregationType }),
+    ...(firstIncompleteDate === undefined ? {} : { firstIncompleteDate }),
+  });
 
   while (rows.length < maximumRows) {
     const requestedRows = Math.min(
@@ -1301,19 +1594,45 @@ export async function querySearchAnalyticsPaginated(
     }, options.beforeRetry);
     pagesFetched += 1;
 
+    // An empty terminal probe can still carry freshness evidence.
+    const incompleteDate = earliestIncompleteAnalyticsDate(page.metadata);
+    if (incompleteDate !== undefined && (firstIncompleteDate === undefined || incompleteDate < firstIncompleteDate)) {
+      firstIncompleteDate = incompleteDate;
+    }
+
     const acceptedRows = page.rows.slice(0, requestedRows);
+    const aggregationType = page.responseAggregationType;
+    // Concrete aggregation modes calculate metrics differently. Never combine
+    // contradictory observations; an empty probe contributes no metric rows.
+    if (acceptedRows.length > 0 && aggregationType !== undefined && aggregationType !== 'auto') {
+      if (observedAggregationType !== undefined && observedAggregationType !== aggregationType) {
+        throw new Error('Search Analytics returned inconsistent response aggregation across pages; no combined results are available.');
+      }
+      observedAggregationType = aggregationType;
+    }
+    // A repeated grouped row can double count metrics or overwrite a comparison
+    // baseline. Preserve tuple boundaries and do not guess which row is correct.
+    if (body.dimensions.length > 0) {
+      for (const row of acceptedRows) {
+        const tuple = searchAnalyticsTupleIdentity(body.dimensions, row.keys!);
+        if (seenDimensionTuples.has(tuple)) {
+          throw new Error('Search Analytics returned a duplicate dimension tuple; no combined results are available.');
+        }
+        seenDimensionTuples.add(tuple);
+      }
+    }
     rows.push(...acceptedRows);
     if (page.rows.length < requestedRows) {
-      return { rows, pagesFetched, localLimitReached: false };
+      return result(false);
     }
     if (rows.length >= maximumRows || page.rows.length > requestedRows) {
-      return { rows, pagesFetched, localLimitReached: true };
+      return result(true);
     }
 
     startRow += requestedRows;
   }
 
-  return { rows, pagesFetched, localLimitReached: true };
+  return result(true);
 }
 
 export async function addSite(
@@ -1412,7 +1731,7 @@ export async function getSitemap(
 ): Promise<SitemapEntry> {
   const encodedSite = encodeURIComponent(siteUrl);
   const encodedFeed = encodeURIComponent(feedpath);
-  const resp = await fetchGoogleRead(
+  const { response: resp } = await fetchGoogleRead(
     `https://www.googleapis.com/webmasters/v3/sites/${encodedSite}/sitemaps/${encodedFeed}`,
     {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -1454,10 +1773,12 @@ export function processQuickWins(
   maxCtr?: number,
 ): QuickWinResult[] {
   return rows
-    .filter(hasRecordedPosition)
+    .filter(hasObservedAveragePosition)
     .filter(
       (row) =>
         (row.keys?.length ?? 0) >= 2 &&
+        row.keys![0].trim() !== '' &&
+        row.keys![1].trim() !== '' &&
         row.position >= minPosition &&
         row.position <= maxPosition &&
         row.impressions >= minImpressions &&
@@ -1467,8 +1788,8 @@ export function processQuickWins(
       (a, b) =>
         b.impressions - a.impressions ||
         a.position - b.position ||
-        (a.keys?.[0] ?? '').localeCompare(b.keys?.[0] ?? '') ||
-        (a.keys?.[1] ?? '').localeCompare(b.keys?.[1] ?? ''),
+        compareExactSearchAnalyticsKeys(a.keys?.[0] ?? '', b.keys?.[0] ?? '') ||
+        compareExactSearchAnalyticsKeys(a.keys?.[1] ?? '', b.keys?.[1] ?? ''),
     )
     .map((row) => ({
       query: row.keys![0],
@@ -1478,6 +1799,32 @@ export function processQuickWins(
       ctr: row.ctr,
       position: row.position,
     }));
+}
+
+export interface QuickWinPageSummary {
+  page: string;
+  qualifying_query_page_rows: number;
+  observed_clicks: number;
+  observed_impressions: number;
+}
+
+/** Group only qualifying, already-observed query/page rows, not true page totals. */
+export function summarizeQuickWinPages(rows: readonly QuickWinResult[]): QuickWinPageSummary[] {
+  const pages = new Map<string, QuickWinPageSummary>();
+  for (const row of rows) {
+    let page = pages.get(row.page);
+    if (!page) {
+      page = { page: row.page, qualifying_query_page_rows: 0, observed_clicks: 0, observed_impressions: 0 };
+      pages.set(row.page, page);
+    }
+    page.qualifying_query_page_rows += 1;
+    page.observed_clicks += row.clicks;
+    page.observed_impressions += row.impressions;
+  }
+  return [...pages.values()].sort((a, b) =>
+    b.observed_impressions - a.observed_impressions ||
+    b.qualifying_query_page_rows - a.qualifying_query_page_rows ||
+    compareExactSearchAnalyticsKeys(a.page, b.page));
 }
 
 export interface CannibalizationPage {
@@ -1507,6 +1854,7 @@ export function processCannibalization(
     if ((row.keys?.length ?? 0) < 2) continue;
     const query = row.keys![0];
     const page = row.keys![1];
+    if (query.trim() === '') continue;
     if (!queryGroups.has(query)) {
       queryGroups.set(query, []);
     }
@@ -1515,7 +1863,7 @@ export function processCannibalization(
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
@@ -1527,7 +1875,11 @@ export function processCannibalization(
 
     const competingPages = pages
       .filter((p) =>
+        // Unidentified page rows still contribute to the observed denominator,
+        // but cannot establish a second competing URL.
+        p.page.trim() !== '' &&
         totalImpressions > 0 &&
+        p.impressions > 0 &&
         p.impressions >= minImpressions &&
         (p.impressions / totalImpressions) * 100 >= minPagePercentage
       )
@@ -1543,7 +1895,7 @@ export function processCannibalization(
         total_impressions: totalImpressions,
         aggregation_scope: 'observed_query_page_rows',
         pages: competingPages.sort(
-          (a, b) => b.impressions - a.impressions || a.page.localeCompare(b.page),
+          (a, b) => b.impressions - a.impressions || compareExactSearchAnalyticsKeys(a.page, b.page),
         ),
       });
     }
@@ -1553,7 +1905,7 @@ export function processCannibalization(
     .sort(
       (a, b) =>
         b.total_impressions - a.total_impressions ||
-        a.query.localeCompare(b.query),
+        compareExactSearchAnalyticsKeys(a.query, b.query),
     );
 }
 
@@ -1660,22 +2012,22 @@ export function processContentDecay(
 ): DecayPageResult[] {
   const recentMap = new Map<string, { clicks: number; impressions: number; position: number | null }>();
   for (const row of recentRows) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    recentMap.set(row.keys![0], {
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    recentMap.set(row.keys[0], {
       clicks: row.clicks,
       impressions: row.impressions,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
   const decayCandidates: DecayPageResult[] = [];
 
   for (const row of previousRows) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    const page = row.keys![0];
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    const page = row.keys[0];
     const prevClicks = row.clicks;
     const prevImps = row.impressions;
-    const prevPos = row.position ?? null;
+    const prevPos = comparableAveragePosition(row);
 
     const recent = recentMap.get(page);
     if (!recent) continue;
@@ -1727,7 +2079,7 @@ export function processContentDecay(
       classificationOrder[a.classification] -
         classificationOrder[b.classification] ||
       a.click_difference - b.click_difference ||
-      a.page.localeCompare(b.page),
+      compareExactSearchAnalyticsKeys(a.page, b.page),
   );
 }
 
@@ -2526,10 +2878,18 @@ async function publishIndexingNotification(
   if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
     return unverifiedReceipt;
   }
+  // An explicit direct notification type must identify this exact write,
+  // even when a wrapped metadata object is also present.
+  if (root?.type != null && root.type !== type) {
+    return unverifiedReceipt;
+  }
+  if (metadata && hasConflictingIndexingMetadataTypes(metadata)) {
+    return unverifiedReceipt;
+  }
   // Preserve the direct UrlNotification shape accepted by existing clients.
   const directNotification = root &&
     typeof root.url === 'string' && root.url.trim().length > 0 &&
-    typeof root.type === 'string' && root.type.trim().length > 0 &&
+    root.type === type &&
     (root.notifyTime == null || typeof root.notifyTime === 'string');
   if (directNotification) return receipt;
   if (metadata &&
@@ -2589,6 +2949,13 @@ function isOptionalIndexingNotification(value: unknown): boolean {
     notification[field] == null || typeof notification[field] === 'string');
 }
 
+function hasConflictingIndexingMetadataTypes(metadata: Record<string, unknown>): boolean {
+  // Keep missing and future notification types compatible, but never trust
+  // an explicit known removal in latestUpdate or update in latestRemove.
+  return asUnknownRecord(metadata.latestUpdate)?.type === 'URL_DELETED' ||
+    asUnknownRecord(metadata.latestRemove)?.type === 'URL_UPDATED';
+}
+
 export async function getIndexingNotificationMetadata(
   accessToken: string,
   url: string,
@@ -2599,7 +2966,7 @@ export async function getIndexingNotificationMetadata(
   );
   endpoint.searchParams.set('url', url);
 
-  const resp = await fetchGoogleRead(endpoint.toString(), {
+  const { response: resp } = await fetchGoogleRead(endpoint.toString(), {
     headers: { authorization: `Bearer ${accessToken}` },
   }, beforeRetry);
   if (resp.status === 401) {
@@ -2623,6 +2990,9 @@ export async function getIndexingNotificationMetadata(
   if (returnedUrls.some((returnedUrl) => returnedUrl != null && returnedUrl !== url)) {
     throw new Error('Google Indexing metadata response contains mismatched URL identity.');
   }
+  if (hasConflictingIndexingMetadataTypes(metadata)) {
+    throw new Error('Google Indexing metadata response contains conflicting notification types.');
+  }
   return data as IndexingNotificationMetadata;
 }
 
@@ -2635,7 +3005,7 @@ export interface PerformanceComparisonRow {
     clicks_percentage: number | null;
     impressions: number;
     impressions_percentage: number | null;
-    ctr: number;
+    ctr: number | null;
     position: number | null;
   };
 }
@@ -2648,32 +3018,37 @@ function calculatePercentageChange(current: number, baseline: number): number | 
   return Math.round(((current - baseline) / baseline) * 1000) / 10;
 }
 
+export function comparableAveragePosition(row: SearchAnalyticsRow): number | null {
+  return hasObservedAveragePosition(row) ? row.position : null;
+}
+
 export function processPerformanceComparison(
   rowsA: SearchAnalyticsRow[],
   rowsB: SearchAnalyticsRow[],
+  dimension: SearchDimension = 'query',
 ): PerformanceComparisonRow[] {
   const mapB = new Map<string, { clicks: number; impressions: number; ctr: number; position: number | null }>();
   for (const row of rowsB) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    mapB.set(row.keys![0], {
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    mapB.set(searchAnalyticsDimensionIdentity(dimension, row.keys[0]), {
       clicks: row.clicks,
       impressions: row.impressions,
       ctr: row.ctr,
-      position: row.position ?? null,
+      position: comparableAveragePosition(row),
     });
   }
 
   const comparison: PerformanceComparisonRow[] = [];
 
   for (const row of rowsA) {
-    if ((row.keys?.length ?? 0) < 1) continue;
-    const key = row.keys![0];
+    if (!hasIdentifiedSearchAnalyticsKey(row)) continue;
+    const key = row.keys[0];
     const clicksA = row.clicks;
     const impsA = row.impressions;
     const ctrA = row.ctr;
-    const posA = row.position ?? null;
+    const posA = comparableAveragePosition(row);
 
-    const b = mapB.get(key);
+    const b = mapB.get(searchAnalyticsDimensionIdentity(dimension, key));
     if (!b) continue;
     const clicksB = b.clicks;
     const impsB = b.impressions;
@@ -2692,7 +3067,9 @@ export function processPerformanceComparison(
         clicks_percentage: calculatePercentageChange(clicksA, clicksB),
         impressions: impsDiff,
         impressions_percentage: calculatePercentageChange(impsA, impsB),
-        ctr: Math.round((ctrA - ctrB) * 1000) / 1000,
+        ctr: impsA > 0 && impsB > 0
+          ? Math.round((ctrA - ctrB) * 1000) / 1000
+          : null,
         position: posA !== null && posB !== null
           ? Math.round((posA - posB) * 10) / 10
           : null,
@@ -2704,7 +3081,7 @@ export function processPerformanceComparison(
     (a, b) =>
       Math.abs(b.diff.clicks) - Math.abs(a.diff.clicks) ||
       Math.abs(b.diff.impressions) - Math.abs(a.diff.impressions) ||
-      a.key.localeCompare(b.key),
+      compareExactSearchAnalyticsKeys(a.key, b.key),
   );
 }
 

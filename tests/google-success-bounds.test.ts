@@ -135,9 +135,22 @@ test('sites.get rejects undocumented permission levels', async () => {
 
 test('sites.list preserves all four documented permission levels', async () => {
   const levels = ['siteOwner', 'siteFullUser', 'siteRestrictedUser', 'siteUnverifiedUser'];
-  const sites = levels.map((permissionLevel) => ({ siteUrl: SITE, permissionLevel }));
+  const sites = levels.map((permissionLevel, index) => ({ siteUrl: `sc-domain:site-${index}.example.org`, permissionLevel }));
   const actual = await withMockFetch(() => jsonResponse({ siteEntry: sites }), () => listSites('offline-token'));
   assert.deepEqual(actual, sites);
+});
+
+test('sites.list rejects contradictory permissions for the same exact property', async () => {
+  const owner = { siteUrl: SITE, permissionLevel: 'siteOwner' };
+  const restricted = { siteUrl: SITE, permissionLevel: 'siteRestrictedUser' };
+  for (const siteEntry of [[owner, restricted], [restricted, owner]]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse({ siteEntry }), () => listSites('offline-token')),
+      /conflicting permissions for the same property/,
+    );
+  }
+  const repeated = [owner, { ...owner }];
+  assert.deepEqual(await withMockFetch(() => jsonResponse({ siteEntry: repeated }), () => listSites('offline-token')), repeated);
 });
 
 test('sites.get preserves all four documented permission levels', async () => {
@@ -233,6 +246,33 @@ test('sitemaps.list rejects entries missing a valid path', async () => {
     ),
     /sitemaps\.list response contains invalid sitemap data/,
   );
+});
+
+test('sitemaps.list rejects paths that cannot be used as sitemap resource identifiers', async () => {
+  for (const path of [
+    'sitemap.xml',
+    'ftp://example.org/sitemap.xml',
+    'javascript:alert(1)',
+    'https://user@example.org/sitemap.xml',
+    'https://example.org/sitemap.xml#fragment',
+    'https://example.org/news sitemap.xml',
+    'https://example.org\\sitemap.xml',
+  ]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse({ sitemap: [{ path }] }), () => listSitemaps('offline-token', SITE)),
+      /sitemaps\.list response contains invalid sitemap data/,
+      path,
+    );
+  }
+});
+
+test('sitemaps.list preserves exact valid cross-site sitemap paths', async () => {
+  const entries = [
+    { path: 'https://feeds.example.net/News%20Sitemap.xml?part=1', errors: '0' },
+    { path: 'https://feeds.example.net/news%20sitemap.xml?part=1', errors: '1' },
+  ];
+  const result = await withMockFetch(() => jsonResponse({ sitemap: entries }), () => listSitemaps('offline-token', SITE));
+  assert.deepEqual(result, entries);
 });
 
 test('sitemaps.list rejects malformed nested content metadata', async () => {
@@ -556,11 +596,24 @@ test('Indexing metadata rejects mismatched top-level and nested URL identities',
   }
 });
 
+test('Indexing metadata rejects contradictory known update and removal types', async () => {
+  for (const payload of [
+    { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } },
+    { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } },
+  ]) {
+    await assert.rejects(
+      withMockFetch(() => jsonResponse(payload), () => getIndexingNotificationMetadata('offline-token', URL)),
+      /Google Indexing metadata response contains conflicting notification types/,
+    );
+  }
+});
+
 test('Indexing metadata preserves absent and nullable notifications with future fields', async () => {
   const values = [
     {},
     { url: URL, latestUpdate: null, latestRemove: null },
     { latestUpdate: { url: URL }, latestRemove: { url: URL } },
+    { latestUpdate: { url: URL, type: 'URL_UPDATED' }, latestRemove: { url: URL, type: 'URL_DELETED' } },
     {
       url: URL,
       latestUpdate: { url: URL, type: 'URL_UPDATED', notifyTime: '2026-11-09T00:00:00Z', future: 1 },
@@ -593,15 +646,23 @@ test('Indexing publish preserves valid wrapped metadata and future fields', asyn
   ), receipt);
 });
 
-test('Indexing publish acknowledges HTTP success without trusting mismatched receipt URLs or retrying', async () => {
+test('Indexing publish acknowledges HTTP success without trusting mismatched receipt identities or retrying', async () => {
   const other = 'https://example.org/other';
   for (const [publish, type] of [[requestIndexing, 'URL_UPDATED'], [requestIndexingRemoval, 'URL_DELETED']] as const) {
+    const oppositeType = type === 'URL_UPDATED' ? 'URL_DELETED' : 'URL_UPDATED';
     const cases = [
       { url: other, type },
+      { url: URL, type: oppositeType },
+      { url: URL, type: 'FUTURE_TYPE' },
+      { url: URL, type: oppositeType, urlNotificationMetadata: { url: URL } },
       { urlNotificationMetadata: { url: other } },
       { urlNotificationMetadata: { url: URL, latestUpdate: { url: other } } },
       { urlNotificationMetadata: { latestRemove: { url: other } } },
       { url: URL, type, urlNotificationMetadata: { url: other } },
+      { urlNotificationMetadata: { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } } },
+      { urlNotificationMetadata: { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } } },
+      { url: URL, type, urlNotificationMetadata: { url: URL, latestUpdate: { url: URL, type: 'URL_DELETED' } } },
+      { url: URL, type, urlNotificationMetadata: { url: URL, latestRemove: { url: URL, type: 'URL_UPDATED' } } },
     ];
     for (const receipt of cases) {
       let posts = 0;
@@ -923,15 +984,16 @@ test('Search Analytics rejects a successful response with non-array rows', async
 
 test('Search Analytics rejects successful pages that exceed the requested row limit', async () => {
   const row = { keys: ['example'], clicks: 1, impressions: 2, ctr: 0.5, position: 3 };
+  const makeRows = (length: number) => Array.from({ length }, (_, index) => ({ ...row, keys: [`example-${index}`] }));
   const exactlyFull = await withMockFetch(
-    () => jsonResponse({ rows: Array.from({ length: ANALYTICS_QUERY.rowLimit }, () => row) }),
+    () => jsonResponse({ rows: makeRows(ANALYTICS_QUERY.rowLimit) }),
     () => querySearchAnalytics('offline-token', SITE, ANALYTICS_QUERY),
   );
   assert.equal(exactlyFull.rows.length, ANALYTICS_QUERY.rowLimit);
 
   await assert.rejects(
     withMockFetch(
-      () => jsonResponse({ rows: Array.from({ length: ANALYTICS_QUERY.rowLimit + 1 }, () => row) }),
+      () => jsonResponse({ rows: makeRows(ANALYTICS_QUERY.rowLimit + 1) }),
       () => querySearchAnalytics('offline-token', SITE, ANALYTICS_QUERY),
     ),
     /Search Analytics response contains invalid rows/,
