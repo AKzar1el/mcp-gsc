@@ -8,6 +8,7 @@
 [![CI](https://github.com/AKzar1el/mcp-gsc/actions/workflows/ci.yml/badge.svg)](https://github.com/AKzar1el/mcp-gsc/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40digestseo%2Fmcp-gsc.svg)](https://www.npmjs.com/package/@digestseo/mcp-gsc)
 [![mcp-gsc MCP server](https://glama.ai/mcp/servers/AKzar1el/mcp-gsc/badges/score.svg)](https://glama.ai/mcp/servers/AKzar1el/mcp-gsc)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-akzar1el-mcp-gsc-e469b5b3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-akzar1el-mcp-gsc-e469b5b3)
 
 Query Google Search Console from an MCP client: inspect search performance, compare landing pages and queries, review sitemap health, and investigate indexing evidence. Runs locally over Streamable HTTP or on a self-hosted Cloudflare Worker. Google OAuth and an accessible Search Console property are required.
 
