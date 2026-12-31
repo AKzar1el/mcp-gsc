@@ -32,6 +32,7 @@ function report(sources: ShiftAnalysisInput[], options: {
   later?: { start: string; end: string };
   limit?: number;
   dataState?: 'final' | 'all';
+  includeGains?: boolean;
 } = {}) {
   return buildShiftReport({
     siteUrl: 'sc-domain:example.test',
@@ -42,6 +43,7 @@ function report(sources: ShiftAnalysisInput[], options: {
     },
     sources, rowsPerPage: 100, sourcePages: 1,
     includeQueryPage: sources.length === 3,
+    includeGains: options.includeGains,
     resultLimit: options.limit ?? 5,
     minImpressionsPerPeriod: options.minImpressions ?? 1,
   });
@@ -81,6 +83,45 @@ test('separates same-query position worsening from observed query mix shift', ()
   assert.equal(analysis.matched_sample_totals.not_property_wide, true);
   assert.equal(analysis.matched_sample_totals.click_change, -31);
   assert.equal(result.request_budget.reserved_search_analytics_calls, 4);
+  assert.equal(analysis.ranked_gains, undefined);
+});
+
+test('opt-in recovery rankings use daily gains, exact matched keys and comparable positions', () => {
+  const q: ShiftAnalysisInput = {
+    dimension: 'query',
+    earlier: source([
+      row(['recovery'], 12, 120, 10),
+      row(['raw gain only'], 12, 120, 5),
+      row(['no rank'], 3, 60),
+      row(['low volume'], 0, 1, 10),
+      row(['earlier only'], 1, 30, 8),
+    ]),
+    later: source([
+      row(['recovery'], 42, 420, 4),
+      row(['raw gain only'], 18, 180, 5),
+      row(['no rank'], 18, 180, 2),
+      row(['low volume'], 3, 9, 2),
+      row(['later only'], 100, 1000, 1),
+    ]),
+  };
+  const opts = { earlier: { start: '2026-10-01', end: '2026-10-03' },
+    later: { start: '2026-10-04', end: '2026-10-09' }, minImpressions: 10 };
+  const original = report([q, emptyPageSource], opts);
+  const result = report([q, emptyPageSource], { ...opts, includeGains: true });
+  const analysis = result.analyses[0];
+  assert.deepEqual(analysis.ranked_gains?.clicks.map((entry) => entry.keys), [['recovery'], ['no rank']]);
+  assert.deepEqual(analysis.ranked_gains?.impressions.map((entry) => entry.keys), [['recovery'], ['no rank']]);
+  assert.deepEqual(analysis.ranked_gains?.average_position.map((entry) => entry.keys), [['recovery']]);
+  assert.equal(analysis.ranked_gains?.clicks[0].change.daily_clicks, 3);
+  assert.equal(analysis.ranked_gains?.average_position[0].change.position, -6);
+  assert.equal(analysis.ranked_gains?.clicks[1].change.position, null);
+  assert.deepEqual(analysis.ranked_declines, original.analyses[0].ranked_declines);
+  assert.deepEqual(result.request_budget, original.request_budget);
+  assert.equal(analysis.observed_only_samples.later[0].keys[0], 'later only');
+  assert.deepEqual(result.analyses[1].ranked_gains, { clicks: [], impressions: [], average_position: [] });
+  const limited = report([q, emptyPageSource], { ...opts, includeGains: true, limit: 1 });
+  assert.equal(limited.analyses[0].rankings_truncated, true);
+  assert.deepEqual(limited.analyses[0].ranked_gains?.clicks.map((entry) => entry.keys), [['recovery']]);
 });
 
 test('exact query-page tuples do not collide or get confused with query-only keys', () => {
@@ -380,6 +421,25 @@ test('long synthetic keys trigger bounded response without silently claiming com
   assert.equal(result.output_byte_limit_reached, true);
   assert.equal(result.analyses[0].observed_keys.common, 15);
   assert.equal(result.analyses[0].rankings_truncated, true);
+});
+
+test('opt-in gain rankings obey byte bounds and exact-key tie ordering', () => {
+  const keys = Array.from({ length: 10 }, (_, i) => `${i}-${'\u{1f680}\\"\n'.repeat(500)}`);
+  const makeQuery = (ordered: string[]): ShiftAnalysisInput => ({
+    dimension: 'query',
+    earlier: source(ordered.map((key) => row([key], 1, 10, 8))),
+    later: source(ordered.map((key) => row([key], 10, 100, 2))),
+  });
+  const options = { limit: 10, includeGains: true };
+  const result = report([makeQuery(keys), emptyPageSource], options);
+  assert.deepEqual(result, report([makeQuery([...keys].reverse()), emptyPageSource], options));
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength <= 44_000);
+  assert.equal(result.output_byte_limit_reached, true);
+  assert.equal(result.analyses[0].rankings_truncated, true);
+  for (const ranking of Object.values(result.analyses[0].ranked_gains!)) {
+    assert.ok(ranking.length > 0 && ranking.length < 10);
+    assert.deepEqual(ranking[0].keys, [keys[0]]);
+  }
 });
 
 test('byte-budget pruning preserves ranked evidence across dimensions and marks affected rankings', () => {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -8,13 +9,14 @@ import { test } from 'node:test';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const launcherPath = resolve(repoRoot, 'scripts', 'glama-start.mjs');
 
-function runLauncherWithEnvironment(overrides = {}) {
+function runLauncherWithEnvironment(overrides = {}, args = [], entrypoint = launcherPath) {
   const env = {
     ...process.env,
     GOOGLE_CLIENT_ID: 'launcher-test-client-id',
     GOOGLE_CLIENT_SECRET: 'launcher-test-client-secret',
     TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
     MCP_GSC_BIND_IP: '127.0.0.1',
+    GSC_ACCESS_MODE: undefined,
     // Stop after key/bind validation, even if a malformed key is accepted.
     // No test should reach endpoint logging or start Wrangler.
     PORT: '0',
@@ -23,13 +25,67 @@ function runLauncherWithEnvironment(overrides = {}) {
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) delete env[name];
   }
-  return spawnSync(process.execPath, [launcherPath], {
+  return spawnSync(process.execPath, [entrypoint, ...args], {
     cwd: repoRoot,
     env,
     encoding: 'utf8',
     timeout: 10_000,
   });
 }
+
+test('npm launcher rejects an invalid explicit access mode before launching Wrangler', () => {
+  for (const mode of ['READONLY', ' readonly ', 'unexpected-mode']) {
+    const result = runLauncherWithEnvironment({ GSC_ACCESS_MODE: mode });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), '[mcp-gsc] Invalid GSC_ACCESS_MODE: expected readonly or readwrite. See SETUP.md.');
+    assert.doesNotMatch(result.stderr, /Local MCP endpoint:/);
+  }
+});
+
+test('configuration check validates connection settings without starting Wrangler or creating state', (t) => {
+  // An isolated launcher and sentinel Wrangler ensure even a regression cannot start a real server.
+  const fixture = mkdtempSync(resolve(tmpdir(), 'mcp-gsc-check-config-'));
+  t.after(() => rmSync(fixture, { recursive: true }));
+  const entrypoint = resolve(fixture, 'glama-start.mjs');
+  copyFileSync(launcherPath, entrypoint);
+  const fakeWrangler = resolve(fixture, 'node_modules', 'wrangler');
+  mkdirSync(fakeWrangler, { recursive: true });
+  writeFileSync(resolve(fakeWrangler, 'index.js'), 'process.exit(99);');
+  const stateDir = resolve(fixture, 'state');
+
+  for (const mode of ['readonly', 'readwrite', undefined]) {
+    const result = runLauncherWithEnvironment({
+      PORT: '9091',
+      GSC_ACCESS_MODE: mode,
+      MCP_GSC_STATE_DIR: stateDir,
+      NODE_PATH: undefined,
+    }, ['--check-config'], entrypoint);
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Local MCP endpoint: http:\/\/127\.0\.0\.1:9091\/mcp/);
+    assert.match(result.stderr, /Google OAuth redirect URI: http:\/\/127\.0\.0\.1:9091\/google\/callback/);
+    assert.ok(result.stderr.includes(stateDir));
+    assert.match(result.stderr, /Bind address: 127\.0\.0\.1/);
+    assert.ok(result.stderr.includes(mode ? `GSC_ACCESS_MODE: ${mode}` : 'GSC_ACCESS_MODE: not explicitly set'));
+    assert.match(result.stderr, /No server started/);
+    assert.match(result.stderr, /OAuth.*not verified/i);
+    assert.equal(result.stderr.includes('launcher-test-client-secret'), false);
+    assert.equal(result.stderr.includes('launcher-test-client-id'), false);
+    assert.equal(result.stderr.includes(Buffer.alloc(32, 1).toString('base64')), false);
+    assert.equal(existsSync(stateDir), false);
+  }
+
+  const invalid = runLauncherWithEnvironment({
+    PORT: '9091',
+    TOKEN_ENCRYPTION_KEY: 'invalid-key',
+    MCP_GSC_STATE_DIR: stateDir,
+  }, ['--check-config'], entrypoint);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /Invalid TOKEN_ENCRYPTION_KEY/);
+  assert.doesNotMatch(invalid.stderr, /No server started/);
+  assert.equal(existsSync(stateDir), false);
+});
 
 function runLauncherWithTokenEncryptionKey(tokenEncryptionKey) {
   return runLauncherWithEnvironment({ TOKEN_ENCRYPTION_KEY: tokenEncryptionKey });

@@ -34,6 +34,8 @@ interface PageRow {
   page: string;
   clicks: number;
   impressions: number;
+  ctr: number;
+  position: number | null;
 }
 
 type MoverType = 'rising' | 'falling' | 'new_impressions';
@@ -93,9 +95,9 @@ export function resolveWeeklyDigestEndDate(
   return latestCompleteDate.toISOString().slice(0, 10);
 }
 
-/** Preliminary snapshots use current-week evidence only; finalized reports compare both weeks. */
-export function weeklyDigestAnalyticsRequestCount(endDate: string, today: string): 3 | 5 {
-  return endDate > resolveWeeklyDigestEndDate(undefined, today) ? 3 : 5;
+/** Preliminary snapshots use current-week evidence only; page movement adds one finalized read. */
+export function weeklyDigestAnalyticsRequestCount(endDate: string, today: string, includePageMovers = false): 3 | 5 | 6 {
+  return endDate > resolveWeeklyDigestEndDate(undefined, today) ? 3 : includePageMovers ? 6 : 5;
 }
 
 function assertConsistentWeeklyAggregation(
@@ -115,7 +117,65 @@ function assertConsistentWeeklyAggregation(
   }
 }
 
-export async function generateWeeklyDigest(
+export type WeeklyDigestComparisonStatus = 'finalized_comparison' | 'preliminary_snapshot' | 'finality_unverified' | 'missing_aggregate';
+
+interface WeeklyAggregateMetrics {
+  clicks: number;
+  impressions: number;
+  ctr: number | null;
+  position: number | null;
+}
+
+interface WeeklyAggregateEvidence {
+  current: WeeklyAggregateMetrics | null;
+  previous: WeeklyAggregateMetrics | null;
+  change: {
+    clicks_delta: number;
+    impressions_delta: number;
+    ctr_percentage_point_delta: number | null;
+    position_delta: number | null;
+  } | null;
+}
+
+interface WeeklyPageObservation {
+  page: string;
+  clicks: number;
+  impressions: number;
+}
+
+interface WeeklyPageMovementEvidence {
+  current_identified_page_count: number;
+  previous_identified_page_count: number;
+  matched_page_count: number;
+  selected_movers: Array<{
+    page: string;
+    previous_clicks: number;
+    current_clicks: number;
+    clicks_delta: number;
+    previous_impressions: number;
+    current_impressions: number;
+    impressions_delta: number;
+  }>;
+  current_only: { count: number; examples: WeeklyPageObservation[] };
+  previous_only: { count: number; examples: WeeklyPageObservation[] };
+}
+
+export type WeeklyDigestReport = {
+  markdown: string;
+  scope: {
+    site_url: string;
+    search_type: 'web' | 'image' | 'video' | 'news';
+    data_state: 'all' | 'final';
+    current_period: { start_date: string; end_date: string };
+    previous_period: { start_date: string; end_date: string } | null;
+    dimension_filter_groups: DimensionFilterGroup[];
+    comparison_status: WeeklyDigestComparisonStatus;
+  };
+  aggregate_evidence: WeeklyAggregateEvidence;
+  page_movement_evidence: WeeklyPageMovementEvidence | null;
+};
+
+export async function generateWeeklyDigestReport(
   accessTokens: GoogleAccessTokenProvider,
   googleId: string,
   siteUrl: string,
@@ -131,7 +191,8 @@ export async function generateWeeklyDigest(
   devices?: Array<'desktop' | 'mobile' | 'tablet'>,
   pageUrl?: string,
   query?: string,
-): Promise<string> {
+  includePageMovers = false,
+): Promise<WeeklyDigestReport> {
   if (pageContains && pageUrl) {
     throw new Error('Use page_contains or page_url, not both.');
   }
@@ -176,6 +237,20 @@ export async function generateWeeklyDigest(
   const dimensionFilterGroups: DimensionFilterGroup[] | undefined = filters.length > 0 || filterLists.length > 0
     ? [{ groupType: 'and', filters, ...(filterLists.length ? { filterLists } : {}) }]
     : undefined;
+  const report = (markdown: string, comparison_status: WeeklyDigestComparisonStatus, pageMovementEvidence: WeeklyPageMovementEvidence | null = null): WeeklyDigestReport => ({
+    markdown,
+    scope: {
+      site_url: siteUrl,
+      search_type: searchType,
+      data_state: requestedDataState,
+      current_period: { start_date: dates.currentStart, end_date: dates.currentEnd },
+      previous_period: isPreliminary ? null : { start_date: dates.prevStart, end_date: dates.prevEnd },
+      dimension_filter_groups: dimensionFilterGroups ?? [],
+      comparison_status,
+    },
+    aggregate_evidence: weeklyAggregateEvidence(currentTotalsResponse.rows[0], prevTotalsResponse?.rows[0], comparison_status),
+    page_movement_evidence: pageMovementEvidence,
+  });
   const pageScopeNotice = pageUrl
     ? `> **Exact page URL filter:** Metrics, queries and pages are restricted to ${escapeMarkdownInline(pageUrl)} using Google's case-sensitive page equals filter; this is not property-wide traffic or sibling-page traffic.`
     : pageContains
@@ -208,6 +283,7 @@ export async function generateWeeklyDigest(
     currentQueriesResponse,
     prevQueriesResponse,
     currentPagesResponse,
+    prevPagesResponse,
   ] = await Promise.all([
     querySearchAnalytics(accessToken, siteUrl, {
       startDate: dates.currentStart,
@@ -259,6 +335,17 @@ export async function generateWeeklyDigest(
       dimensionFilterGroups,
       ...typeFilter,
     }, beforeRetry),
+    !isPreliminary && includePageMovers
+      ? querySearchAnalytics(accessToken, siteUrl, {
+        startDate: dates.prevStart,
+        endDate: dates.prevEnd,
+        dimensions: ['page'],
+        rowLimit: 10,
+        dataState: requestedDataState,
+        dimensionFilterGroups,
+        ...typeFilter,
+      }, beforeRetry)
+      : Promise.resolve(undefined),
   ]);
 
   const currentQueries = rowsToQueries(currentQueriesResponse.rows);
@@ -276,6 +363,7 @@ export async function generateWeeklyDigest(
     [currentPagesResponse, dates.currentEnd, 'current pages'],
     [prevTotalsResponse, dates.prevEnd, 'previous aggregate'],
     [prevQueriesResponse, dates.prevEnd, 'previous queries'],
+    [prevPagesResponse, dates.prevEnd, 'previous pages'],
   ] as const;
   const incompleteSources = freshnessSources.flatMap(([response, end, label]) => {
     const boundaries = [response?.metadata?.first_incomplete_date, response?.metadata?.first_incomplete_hour]
@@ -325,7 +413,7 @@ export async function generateWeeklyDigest(
     if (pages.length > 0) {
       lines.push('', '## Selected returned page rows (not exhaustive)');
       for (const page of pages) {
-        lines.push(`- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`);
+        lines.push(`- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions, ${formatPageSearchContext(page)}`);
       }
     }
     const queries = identifiedQueries.slice(0, 3);
@@ -342,7 +430,7 @@ export async function generateWeeklyDigest(
         ? 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made because source finality is unverified. Recheck after both periods are finalized.'
         : 'No week-over-week comparisons, query-mover conclusions, or SEO action recommendations are made from these preliminary numbers. Recheck after the week is finalized.',
     );
-    return lines.join('\n');
+    return report(lines.join('\n'), finalityContradicted ? 'finality_unverified' : 'preliminary_snapshot');
   }
 
   if (!prevTotalsResponse || !prevQueriesResponse) {
@@ -370,7 +458,7 @@ export async function generateWeeklyDigest(
       .filter((row) => row.query.trim() !== '' && !isOperatorQuery(row.query) && row.impressions > 0)
       .sort((a, b) => b.impressions - a.impressions || a.query.localeCompare(b.query))
       .slice(0, 3);
-    return [
+    return report([
       `# Your weekly site report - ${escapeMarkdownInline(siteDisplayName(siteUrl))}`,
       `### Week of ${dates.currentStart} to ${dates.currentEnd}`,
       '',
@@ -398,7 +486,7 @@ export async function generateWeeklyDigest(
         '',
         '## Selected returned page rows (not exhaustive)',
         ...identifiedPages.slice(0, 3).map((page) =>
-          `- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions`),
+          `- ${topPageMarkdown(page.page, page.page)}: ${formatNumber(page.clicks)} clicks, ${formatNumber(page.impressions)} impressions, ${formatPageSearchContext(page)}`),
       ] : []),
       ...(identifiedQueries.length > 0 ? [
         '',
@@ -418,7 +506,7 @@ export async function generateWeeklyDigest(
       '1. Open the Search Console Performance report and check its latest available reporting date.',
       '2. Query the same period grouped by date, or compare an earlier finalized week, to identify which days contain data.',
       '3. Search Analytics alone does not tell us whether Google crawled or indexed a URL; use this server\'s `urls.inspect` tool to inspect Google\'s indexed version of a representative URL, not the live page, before diagnosing an indexing issue.',
-    ].join('\n');
+    ].join('\n'), 'missing_aggregate');
   }
   assertConsistentWeeklyAggregation(currentTotalsResponse, prevTotalsResponse, 'totals');
   assertConsistentWeeklyAggregation(currentQueriesResponse, prevQueriesResponse, 'queries');
@@ -461,7 +549,8 @@ export async function generateWeeklyDigest(
         },
       };
 
-  return renderMarkdown({
+  const pageMovement = prevPagesResponse ? renderObservedPageMovement(currentPagesResponse, prevPagesResponse) : undefined;
+  return report(renderMarkdown({
     siteUrl,
     searchTypeNotice,
     pageScopeNotice,
@@ -477,8 +566,14 @@ export async function generateWeeklyDigest(
     previousOnlyQueries,
     currentQueries,
     currentPages,
+    pageMovement: pageMovement?.lines,
     action,
-  });
+  }), 'finalized_comparison', pageMovement?.evidence);
+}
+
+// Preserve the existing Markdown-only helper for direct callers.
+export async function generateWeeklyDigest(...args: Parameters<typeof generateWeeklyDigestReport>): Promise<string> {
+  return (await generateWeeklyDigestReport(...args)).markdown;
 }
 
 function computeDateRanges(endDate: string): DateRanges {
@@ -514,6 +609,29 @@ function totalsFromRow(row: SearchAnalyticsRow | undefined): SiteTotals {
   };
 }
 
+function weeklyAggregateEvidence(
+  currentRow: SearchAnalyticsRow | undefined,
+  previousRow: SearchAnalyticsRow | undefined,
+  status: WeeklyDigestComparisonStatus,
+): WeeklyAggregateEvidence {
+  const observed = (row: SearchAnalyticsRow | undefined): WeeklyAggregateMetrics | null => row ? {
+    clicks: row.clicks,
+    impressions: row.impressions,
+    ctr: row.impressions > 0 ? row.ctr : null,
+    position: observedPosition(row) ?? null,
+  } : null;
+  const current = observed(currentRow);
+  // Match the Markdown report: a fresh or contradicted-finality snapshot exposes only the current week.
+  const previous = status === 'preliminary_snapshot' || status === 'finality_unverified' ? null : observed(previousRow);
+  const change = status === 'finalized_comparison' && current && previous ? {
+    clicks_delta: current.clicks - previous.clicks,
+    impressions_delta: current.impressions - previous.impressions,
+    ctr_percentage_point_delta: current.ctr !== null && previous.ctr !== null ? (current.ctr - previous.ctr) * 100 : null,
+    position_delta: current.position !== null && previous.position !== null ? current.position - previous.position : null,
+  } : null;
+  return { current, previous, change };
+}
+
 function rowsToQueries(rows: SearchAnalyticsRow[]): QueryRow[] {
   return rows.map((r) => ({
     query: r.keys?.[0] ?? '',
@@ -529,7 +647,103 @@ function rowsToPages(rows: SearchAnalyticsRow[]): PageRow[] {
     page: r.keys?.[0] ?? '',
     clicks: r.clicks,
     impressions: r.impressions,
+    ctr: r.ctr,
+    position: observedPosition(r) ?? null,
   }));
+}
+
+function formatPageSearchContext(page: PageRow): string {
+  return `CTR ${formatCtr(page)}, average Search Console position ${page.position === null ? 'unavailable' : formatPosition(page.position)}`;
+}
+
+function renderObservedPageMovement(current: SearchAnalyticsResponse, previous: SearchAnalyticsResponse): {
+  lines: string[];
+  evidence: WeeklyPageMovementEvidence | null;
+} {
+  const lines = ['## Observed landing-page movement', ''];
+  const currentMode = current.responseAggregationType;
+  const previousMode = previous.responseAggregationType;
+  if (current.rows.length && previous.rows.length && currentMode && previousMode
+    && currentMode !== 'auto' && previousMode !== 'auto' && currentMode !== previousMode) {
+    return { lines: [...lines, 'Page movement withheld: Google reported inconsistent response aggregation across the page samples.', ''], evidence: null };
+  }
+  const group = (rows: SearchAnalyticsRow[]) => {
+    const groups = new Map<string, PageRow[]>();
+    for (const page of rowsToPages(rows)) {
+      if (!page.page.trim()) continue;
+      const entries = groups.get(page.page) ?? [];
+      entries.push(page);
+      groups.set(page.page, entries);
+    }
+    return groups;
+  };
+  const currentGroups = group(current.rows);
+  const previousGroups = group(previous.rows);
+  const matched = [...currentGroups].flatMap(([page, later]) => {
+    const earlier = previousGroups.get(page);
+    if (later.length !== 1 || earlier?.length !== 1) return [];
+    return [{ page, later: later[0], earlier: earlier[0],
+      clicks: later[0].clicks - earlier[0].clicks,
+      impressions: later[0].impressions - earlier[0].impressions }];
+  });
+  lines.push(`> ${matched.length} exact pages observed in both up-to-10-row weekly samples with unique nonblank keys (${currentGroups.size} distinct identified pages this week; ${previousGroups.size} last week). Blank or ambiguous duplicate keys are excluded from comparisons. Missing rows are not measured zero; samples are not exhaustive or causal evidence.`, '');
+  const onlyIn = (observed: Map<string, PageRow[]>, other: Map<string, PageRow[]>) =>
+    [...observed.entries()].flatMap(([page, rows]) => rows.length === 1 && !other.has(page) ? rows : [])
+      .sort((a, b) => b.impressions - a.impressions || (a.page < b.page ? -1 : a.page > b.page ? 1 : 0));
+  const currentOnly = onlyIn(currentGroups, previousGroups);
+  const previousOnly = onlyIn(previousGroups, currentGroups);
+  const summarizeOnly = (rows: PageRow[]) => ({
+    count: rows.length,
+    examples: rows.slice(0, 3).map(({ page, clicks, impressions }) => ({ page, clicks, impressions })),
+  });
+  const evidence: WeeklyPageMovementEvidence = {
+    current_identified_page_count: currentGroups.size,
+    previous_identified_page_count: previousGroups.size,
+    matched_page_count: matched.length,
+    selected_movers: [],
+    current_only: summarizeOnly(currentOnly),
+    previous_only: summarizeOnly(previousOnly),
+  };
+  const oneSidedLines: string[] = [];
+  if (currentOnly.length || previousOnly.length) {
+    oneSidedLines.push('### Pages observed in only one weekly sample', '',
+      'These are follow-up candidates, not new or lost traffic. The other period did not return these exact URLs in its bounded sample; their other-period metrics are unknown.', '');
+    for (const [label, group] of [['Current week only', evidence.current_only], ['Previous week only', evidence.previous_only]] as const) {
+      oneSidedLines.push(`**${label} (${group.count} exact ${group.count === 1 ? 'page' : 'pages'})** - up to three examples ranked by observed impressions:`, '');
+      for (const row of group.examples) {
+        oneSidedLines.push(`- ${topPageMarkdown(row.page, row.page)}: ${formatNumber(row.clicks)} clicks; ${formatNumber(row.impressions)} impressions.`);
+      }
+      oneSidedLines.push('');
+    }
+  }
+  if (!matched.length) return { lines: [...lines, 'No comparable exact page rows were returned.', '', ...oneSidedLines], evidence };
+
+  // Keep the largest losses and gains for each metric, without repeating a page.
+  const selected = new Map<string, typeof matched[number]>();
+  for (const metric of ['clicks', 'impressions'] as const) {
+    for (const direction of [-1, 1]) {
+      const ranked = matched.filter((row) => row[metric] * direction > 0)
+        .sort((a, b) => direction * (b[metric] - a[metric]) || (a.page < b.page ? -1 : a.page > b.page ? 1 : 0))
+        .slice(0, 2);
+      for (const row of ranked) selected.set(row.page, row);
+    }
+  }
+  if (!selected.size) return { lines: [...lines, 'No click or impression change was observed among the comparable pages.', '', ...oneSidedLines], evidence };
+  const signed = (value: number) => `${value > 0 ? '+' : ''}${formatNumber(value)}`;
+  lines.push('Up to two largest observed losses and gains by clicks and impressions, deduplicated (previous week -> current week):');
+  for (const row of selected.values()) {
+    evidence.selected_movers.push({
+      page: row.page,
+      previous_clicks: row.earlier.clicks,
+      current_clicks: row.later.clicks,
+      clicks_delta: row.clicks,
+      previous_impressions: row.earlier.impressions,
+      current_impressions: row.later.impressions,
+      impressions_delta: row.impressions,
+    });
+    lines.push(`- ${topPageMarkdown(row.page, row.page)}: ${formatNumber(row.earlier.clicks)} -> ${formatNumber(row.later.clicks)} (${signed(row.clicks)} clicks); ${formatNumber(row.earlier.impressions)} -> ${formatNumber(row.later.impressions)} (${signed(row.impressions)} impressions).`);
+  }
+  return { lines: [...lines, '', ...oneSidedLines], evidence };
 }
 
 function computeMovers(current: QueryRow[], prev: QueryRow[]): Movers {
@@ -782,6 +996,7 @@ function renderMarkdown(data: {
   previousOnlyQueries: QueryRow[];
   currentQueries: QueryRow[];
   currentPages: PageRow[];
+  pageMovement?: string[];
   action: { key: ActionKey; item: ActionItem };
 }): string {
   const { siteUrl, searchTypeNotice, pageScopeNotice, deviceScopeNotice, queryScopeNotice, countryScopeNotice, dates, currentTotals, prevTotals, movers, observedQueryOverlap, currentOnlyQueries, previousOnlyQueries, currentQueries, currentPages, action } = data;
@@ -950,7 +1165,7 @@ function renderMarkdown(data: {
         ? p.page
         : path;
       lines.push(
-        `- ${topPageMarkdown(p.page, displayPage)} — ${formatNumber(p.clicks)} clicks, ${formatNumber(p.impressions)} times shown.`,
+        `- ${topPageMarkdown(p.page, displayPage)} — ${formatNumber(p.clicks)} clicks, ${formatNumber(p.impressions)} times shown, ${formatPageSearchContext(p)}.`,
       );
     }
   }
@@ -965,10 +1180,10 @@ function renderMarkdown(data: {
   if (noClickPages.length > 0) {
     lines.push('### Returned pages with impressions but no clicks');
     lines.push('');
-    lines.push('> These candidates appear only in the up-to-10 returned page rows (not exhaustive). Missing pages are not zero; inspect matching queries and page-level context before changing content.');
+    lines.push('> These candidates appear only in the up-to-10 returned page rows (not exhaustive). Missing pages are not zero; average Search Console position is not a live rank. Inspect matching queries and page-level context before changing content.');
     lines.push('');
     for (const page of noClickPages) {
-      lines.push(`- ${topPageMarkdown(page.page, page.page)} — ${formatNumber(page.impressions)} impressions, 0 observed clicks.`);
+      lines.push(`- ${topPageMarkdown(page.page, page.page)} — ${formatNumber(page.impressions)} impressions, 0 observed clicks, ${formatPageSearchContext(page)}.`);
     }
     lines.push('');
   }
@@ -994,6 +1209,7 @@ function renderMarkdown(data: {
     lines.push('');
   }
 
+  if (data.pageMovement) lines.push(...data.pageMovement);
   lines.push('## What to do this week');
   lines.push('');
   lines.push(`### 🎯 ${action.item.headline}`);

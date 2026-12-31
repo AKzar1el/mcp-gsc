@@ -70,6 +70,7 @@ import {
   deleteSitemap,
   getSitemap,
   processQuickWins,
+  summarizeQuickWinPages,
   processCannibalization,
   processContentDecay,
   requestIndexing,
@@ -283,6 +284,112 @@ test('weekly digest reserves three preliminary or five finalized upstream reques
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-17', today), 5);
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-18', today), 3);
   assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-20', today), 3);
+  assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-17', today, true), 6);
+  assert.equal(weeklyDigestAnalyticsRequestCount('2026-09-18', today, true), 3);
+});
+
+test('opt-in weekly page movement compares only exact unique returned pages with identical scope', async () => {
+  const { generateWeeklyDigestReport } = await import('../src/digest');
+  const page = (path: string, clicks: number, impressions: number) => ({
+    keys: [`https://example.com/${path}`], clicks, impressions, ctr: clicks / impressions, position: 8,
+  });
+  for (const scenario of ['final', 'incomplete', 'preliminary', 'ambiguous', 'aggregation', 'disjoint'] as const) {
+    const run = withMockFetch(
+      (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[]; dataState: string; type: string; dimensionFilterGroups: unknown; rowLimit: number };
+        assert.equal(body.type, 'image');
+        assert.deepEqual(body.dimensionFilterGroups, [{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'contains', expression: '/de/' },
+          { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+        ] }]);
+        const previous = body.startDate === '2026-09-07';
+        if (body.dimensions[0] === 'page') {
+          assert.equal(body.rowLimit, 10);
+          return json(200, {
+            rows: previous ? scenario === 'disjoint' ? [page('de/old-only', 40, 100)]
+              : [page('de/loss', 20, 100), page('de/gain', 0, 20), page('de/old-only', 40, 100), page('de/Different', 30, 100),
+                ...(scenario === 'ambiguous' ? [page('de/loss', 30, 100)] : [])]
+              : [page('de/loss', 5, 50), page('de/gain', 2, 200), page('de/new-only', 30, 100), page('de/different', 10, 100)],
+            ...(previous && scenario === 'incomplete' ? { metadata: { firstIncompleteDate: '2026-09-12' } } : {}),
+            ...(scenario === 'aggregation' ? { responseAggregationType: previous ? 'byProperty' : 'byPage' } : {}),
+          });
+        }
+        return json(200, { rows: [{ keys: body.dimensions.length ? ['example query'] : [], clicks: 30, impressions: 300, ctr: 0.1, position: 8 }] });
+      },
+      () => generateWeeklyDigestReport(
+        { getAccessToken: async () => 'mock-access-token' }, 'mock-user',
+        'sc-domain:example.com', '2026-09-20', undefined, scenario === 'preliminary' ? '2026-09-20' : '2026-09-24',
+        '/de/', 'image', 'mobile', undefined, undefined, undefined, undefined, undefined, undefined, true,
+      ),
+    );
+    if (scenario === 'ambiguous') {
+      await assert.rejects(run, /duplicate dimension tuple/);
+      continue;
+    }
+    const { result, calls } = await run;
+    const report = result.markdown;
+    assert.equal(calls.length, scenario === 'preliminary' ? 3 : 6);
+    if (scenario === 'incomplete' || scenario === 'preliminary') {
+      assert.equal(result.page_movement_evidence, null);
+      assert.doesNotMatch(report, /## Observed landing-page movement/);
+      assert.match(report, /No week-over-week comparisons/);
+      continue;
+    }
+    const movement = report.split('## Observed landing-page movement')[1]?.split('## What to do this week')[0];
+    assert.ok(movement);
+    if (scenario === 'aggregation') {
+      assert.equal(result.page_movement_evidence, null);
+      assert.match(movement, /Page movement withheld: Google reported inconsistent response aggregation/);
+      assert.doesNotMatch(movement, /de\/loss|de\/gain/);
+      continue;
+    }
+    if (scenario === 'disjoint') {
+      assert.equal(result.page_movement_evidence?.matched_page_count, 0);
+      assert.deepEqual(result.page_movement_evidence?.selected_movers, []);
+      assert.equal(result.page_movement_evidence?.current_only.count, 4);
+      assert.equal(result.page_movement_evidence?.current_only.examples.length, 3);
+      assert.equal(result.page_movement_evidence?.previous_only.count, 1);
+      assert.match(movement, /0 exact pages observed in both/);
+      assert.match(movement, /No comparable exact page rows were returned/);
+      assert.match(movement, /Current week only \(4 exact pages\)/);
+      assert.match(movement, /Previous week only \(1 exact page\)/);
+      assert.match(movement, /de\/gain[^\n]*2 clicks; 200 impressions/);
+      assert.match(movement, /de\/old-only[^\n]*40 clicks; 100 impressions/);
+      assert.doesNotMatch(movement, /de\/loss/);
+      continue;
+    }
+    assert.match(movement, /2 exact pages observed in both/);
+    assert.deepEqual(result.page_movement_evidence, {
+      current_identified_page_count: 4,
+      previous_identified_page_count: 4,
+      matched_page_count: 2,
+      selected_movers: [
+        { page: 'https://example.com/de/loss', previous_clicks: 20, current_clicks: 5, clicks_delta: -15, previous_impressions: 100, current_impressions: 50, impressions_delta: -50 },
+        { page: 'https://example.com/de/gain', previous_clicks: 0, current_clicks: 2, clicks_delta: 2, previous_impressions: 20, current_impressions: 200, impressions_delta: 180 },
+      ],
+      current_only: { count: 2, examples: [
+        { page: 'https://example.com/de/different', clicks: 10, impressions: 100 },
+        { page: 'https://example.com/de/new-only', clicks: 30, impressions: 100 },
+      ] },
+      previous_only: { count: 2, examples: [
+        { page: 'https://example.com/de/Different', clicks: 30, impressions: 100 },
+        { page: 'https://example.com/de/old-only', clicks: 40, impressions: 100 },
+      ] },
+    });
+    assert.match(movement, /de\/loss[^\n]*20.*5.*-15 clicks/);
+    assert.match(movement, /de\/gain[^\n]*20.*200.*\+180 impressions/);
+    const [matchedMovement, oneSided] = movement.split('### Pages observed in only one weekly sample');
+    assert.doesNotMatch(matchedMovement, /old-only|new-only|Different|different/);
+    assert.ok(oneSided);
+    assert.match(oneSided, /Current week only \(2 exact pages\)/);
+    assert.match(oneSided, /Previous week only \(2 exact pages\)/);
+    assert.match(oneSided, /de\/new-only[^\n]*30 clicks; 100 impressions/);
+    assert.match(oneSided, /de\/old-only[^\n]*40 clicks; 100 impressions/);
+    assert.match(oneSided, /de\/Different/);
+    assert.match(oneSided, /de\/different/);
+    assert.doesNotMatch(oneSided, /->|de\/gain|de\/loss/);
+    assert.match(movement, /Missing rows are not measured zero/);
+  }
 });
 
 test('weekly digest withholds finalized comparisons when any source explicitly reports incomplete data', async () => {
@@ -3377,6 +3484,23 @@ test('processQuickWins: requires identified query and page keys without rewritin
   ];
   assert.deepEqual(processQuickWins(rows, 100, 8, 20).map(row => [row.query, row.page]),
     [[' Query ', 'https://example.com/C']]);
+});
+
+test('summarizeQuickWinPages groups only qualifying rows by exact URL and ranks deterministically', () => {
+  const rows = [
+    { keys: ['a', 'https://example.com/Guide'], clicks: 4, impressions: 120, ctr: 0.03, position: 10 },
+    { keys: ['b', 'https://example.com/Guide'], clicks: 3, impressions: 130, ctr: 0.02, position: 12 },
+    { keys: ['c', 'https://example.com/guide'], clicks: 1, impressions: 250, ctr: 0.004, position: 11 },
+    { keys: ['d', 'https://example.com/Z'], clicks: 2, impressions: 250, ctr: 0.008, position: 11 },
+    { keys: ['excluded', 'https://example.com/Guide'], clicks: 60, impressions: 1000, ctr: 0.06, position: 3 },
+    { keys: ['too small', 'https://example.com/Guide'], clicks: 0, impressions: 50, ctr: 0, position: 12 },
+  ];
+  assert.deepEqual(summarizeQuickWinPages(processQuickWins(rows, 100, 8, 20)), [
+    { page: 'https://example.com/Guide', qualifying_query_page_rows: 2, observed_clicks: 7, observed_impressions: 250 },
+    { page: 'https://example.com/Z', qualifying_query_page_rows: 1, observed_clicks: 2, observed_impressions: 250 },
+    { page: 'https://example.com/guide', qualifying_query_page_rows: 1, observed_clicks: 1, observed_impressions: 250 },
+  ]);
+  assert.deepEqual(summarizeQuickWinPages([]), []);
 });
 
 test('processCannibalization: never treats unidentified keys as competing pages or queries', () => {

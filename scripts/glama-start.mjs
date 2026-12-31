@@ -48,6 +48,11 @@ if (bindIp !== '127.0.0.1' && bindIp !== '0.0.0.0') {
   );
   process.exit(1);
 }
+const accessMode = process.env.GSC_ACCESS_MODE;
+if (accessMode && accessMode !== 'readonly' && accessMode !== 'readwrite') {
+  console.error('[mcp-gsc] Invalid GSC_ACCESS_MODE: expected readonly or readwrite. See SETUP.md.');
+  process.exit(1);
+}
 // Validate before constructing URLs or spawning Wrangler. PORT comes from the
 // host environment and must not become a malformed URL or unexpected CLI value.
 const port = process.env.PORT?.trim() || '8080';
@@ -91,6 +96,15 @@ for (const name of forwardedVariables) {
 console.error(`[mcp-gsc] Local MCP endpoint: ${mcpUrl}`);
 console.error(`[mcp-gsc] Google OAuth redirect URI: ${googleRedirectUri}`);
 console.error(`[mcp-gsc] Local state directory: ${stateDir}`);
+
+// Configuration-only preflight must not resolve or start Wrangler, open a port,
+// access stored tokens, or contact Google.
+if (process.argv.slice(2).includes('--check-config')) {
+  console.error(`[mcp-gsc] Bind address: ${bindIp}`);
+  console.error(`[mcp-gsc] GSC_ACCESS_MODE: ${accessMode || 'not explicitly set (choose readonly for reporting)'}`);
+  console.error('[mcp-gsc] Configuration syntax passed. No server started. Google OAuth credentials, property access, and port availability are not verified.');
+  process.exit(0);
+}
 
 const wranglerCli = createRequire(import.meta.url).resolve('wrangler');
 const child = spawn(process.execPath, [wranglerCli, ...args], { stdio: 'inherit' });

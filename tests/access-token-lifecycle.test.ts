@@ -75,7 +75,7 @@ function installDigestAnalyticsMock(
       clicks: number;
       impressions: number;
       ctr: number;
-      position: number;
+      position?: number;
     }>;
   } = {},
 ): () => void {
@@ -1058,6 +1058,7 @@ test('finalized weekly digest retains observed page and query rows without aggre
     assert.match(digest, /Finalized-only Search Analytics/i);
     assert.match(digest, /Selected returned page rows \(not exhaustive\)/);
     assert.match(digest, /example\.com\/guide/);
+    assert.match(digest, /example\.com\/guide[^\n]*CTR 10\.0%, average Search Console position 8\.0/);
     assert.match(digest, /Selected returned query rows \(not exhaustive\)/);
     assert.match(digest, /guide topic: 3 clicks, 30 impressions/);
     assert.doesNotMatch(digest, /777 impressions/);
@@ -1650,6 +1651,32 @@ test('weekly digest does not infer zero page impressions from an empty Pages res
   }
 });
 
+test('weekly digest preserves returned page CTR and impression-backed average position in final and preliminary reports', async () => {
+  const restoreFetch = installDigestAnalyticsMock([], {
+    currentPageRows: [
+      { keys: ['https://example.com/active'], clicks: 4, impressions: 80, ctr: 0.05, position: 7.25 },
+      { keys: ['https://example.com/missing-position'], clicks: 0, impressions: 20, ctr: 0 },
+      { keys: ['https://example.com/no-impressions'], clicks: 0, impressions: 0, ctr: 0, position: 0 },
+    ],
+  });
+  try {
+    for (const today of ['2026-08-13', '2026-08-11']) {
+      const digest = await generateWeeklyDigest(
+        createLifecycle().lifecycle, 'user-a', 'https://example.com/', '2026-08-10', undefined, today,
+      );
+      assert.match(digest, /active[^\n]*CTR 5\.0%, average Search Console position 7\.3/);
+      assert.match(digest, /missing-position[^\n]*CTR 0\.0%, average Search Console position unavailable/);
+      assert.match(digest, /no-impressions[^\n]*CTR unavailable \(zero recorded impressions\), average Search Console position unavailable/);
+      if (today === '2026-08-11') {
+        assert.match(digest, /Preliminary snapshot/);
+        assert.doesNotMatch(digest, /### Returned pages with impressions but no clicks/);
+      }
+    }
+  } finally {
+    restoreFetch();
+  }
+});
+
 test('weekly digest flags only returned pages with observed impressions but no clicks', async () => {
   const restoreFetch = installDigestAnalyticsMock([], {
     currentTotals: { clicks: 11, impressions: 560, ctr: 11 / 560, position: 8 },
@@ -1667,6 +1694,9 @@ test('weekly digest flags only returned pages with observed impressions but no c
     const section = digest.split('### Returned pages with impressions but no clicks')[1]?.split('## What to do this week')[0] ?? '';
     assert.match(section, /high-signal.*70 impressions/);
     assert.match(section, /low-signal.*35 impressions/);
+    assert.match(section, /high-signal[^\n]*average Search Console position 12\.0/);
+    assert.match(section, /low-signal[^\n]*average Search Console position 14\.0/);
+    assert.match(section, /not a live rank/);
     assert.ok(section.indexOf('high-signal') < section.indexOf('low-signal'));
     assert.doesNotMatch(section, /active|no-impressions/);
     assert.match(section, /returned page rows.*not exhaustive/i);

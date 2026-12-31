@@ -15,6 +15,7 @@ import {
   GSC_ACCESS_REVOKED_MESSAGE,
   GOOGLE_TOKEN_URL,
   GOOGLE_USERINFO_URL,
+  type SitemapEntry,
 } from '../../src/google';
 import { getDecryptedRefreshToken, getUser, saveUser } from '../../src/storage';
 
@@ -96,6 +97,77 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares an anchored, exact-scope historical content-decay review without provider requests', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (value: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-content-decay-review'];
+    expect(prompt).toBeDefined();
+    const today = getSearchConsoleCalendarDate();
+    const daysAgo = (days: number) => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - days);
+      return date.toISOString().slice(0, 10);
+    };
+    const args = {
+      site_url: 'sc-domain:example.com',
+      end_date: daysAgo(10),
+      compare_days: '14',
+      page_url: 'https://blog.example.com/de/Pricing/',
+      query: 'Technical SEO',
+      countries: 'deu,AUT',
+      devices: '["mobile","desktop"]',
+      classification_filter: 'likely_decay',
+      min_click_loss: '20',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const render = async (value: Record<string, unknown>) =>
+        (await prompt.handler(await prompt.argsSchema.parseAsync(value))).messages[0].content.text;
+      const guidance = await render(args);
+      const prepared = JSON.parse(guidance.split('\n').find((line) => line.startsWith('{'))!);
+      expect(prepared).toEqual({
+        site_url: args.site_url, end_date: args.end_date, compare_days: 14, search_type: 'web',
+        classification_filter: 'likely_decay', min_click_loss: 20, page_url: args.page_url,
+        query: args.query, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'], limit: 10,
+      });
+      expect(guidance).toContain(`${daysAgo(23)} to ${daysAgo(10)}`);
+      expect(guidance).toContain(`${daysAgo(37)} to ${daysAgo(24)}`);
+      expect(guidance).toContain('insights.content_decay exactly once');
+      expect(guidance).toContain('observed_page_overlap');
+      expect(guidance).toContain('observed_click_loss');
+      expect(guidance).toContain('not property-wide');
+      expect(guidance).toContain('withhold candidate prioritization and action recommendations');
+      expect(guidance.indexOf('preliminary_data_possible')).toBeLessThan(guidance.indexOf('3. Prioritize'));
+      expect(guidance).toContain('Never call indexing.request');
+      const defaults = JSON.parse((await render({ site_url: args.site_url })).split('\n').find((line) => line.startsWith('{'))!);
+      expect(defaults).toEqual({ site_url: args.site_url, end_date: daysAgo(3), compare_days: 30, search_type: 'web', classification_filter: 'all', limit: 10 });
+      const visual = await render({ site_url: args.site_url, search_type: 'webMultimodal', page_contains: '/de/' });
+      expect(visual).toContain('missing average position remains unknown');
+      for (const invalid of [
+        { ...args, page_contains: '/de/' },
+        { ...args, page_url: 'https://other.example.net/' },
+        { ...args, query_contains: 'seo' },
+        { ...args, search_type: 'webMultimodal' },
+        { ...args, search_type: 'discover' },
+        { ...args, country: 'SVN' },
+        { ...args, device: 'tablet' },
+        { ...args, countries: 'DEU,deu' },
+        { ...args, compare_days: '241' },
+        { ...args, compare_days: '1.5' },
+        { ...args, min_click_loss: '-1' },
+        { ...args, end_date: today },
+        { ...args, end_date: '2020-01-01' },
+      ]) await expect(render(invalid)).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides topic and market scoped Search-visible page discovery without inspecting or mutating URLs', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const prompts = (server as unknown as {
@@ -128,6 +200,7 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('"device":"mobile"');
       expect(guidance).toContain('"end_date":"2026-11-10"');
       expect(guidance).toContain('result_page.has_more');
+      expect(guidance).toContain('Reuse next_page_arguments exactly when present');
       expect(guidance).toContain('resolved start_date and end_date');
       expect(guidance).toContain('preliminary_data_possible');
       expect(guidance).toContain('stop before pagination or optional URL Inspection');
@@ -247,6 +320,142 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('one combined segment');
       expect(guidance).toContain('nullable average position');
       expect(guidance).not.toContain('"query_contains"');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('prepares exact matched incident and follow-up arguments without provider calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (value: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-visibility-incident-review'];
+    expect(prompt).toBeDefined();
+    const args = {
+      site_url: 'sc-domain:example.com',
+      baseline_start_date: '2026-10-01', baseline_end_date: '2026-10-07',
+      incident_start_date: '2026-10-08', incident_end_date: '2026-10-14',
+      page_contains: '/de/', countries: 'deu,AUT', devices: 'mobile,tablet',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const render = async (input: Record<string, unknown>) => {
+      const guidance = (await prompt.handler(await prompt.argsSchema.parseAsync(input))).messages[0].content.text;
+      const json = guidance.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
+      return { guidance, json };
+    };
+    try {
+      const { guidance, json: [timeline, shift] } = await render(args);
+      expect(timeline).toEqual({
+        site_url: args.site_url, start_date: args.baseline_start_date, end_date: args.incident_end_date,
+        baseline_start_date: args.baseline_start_date, baseline_end_date: args.baseline_end_date,
+        incident_start_date: args.incident_start_date, incident_end_date: args.incident_end_date,
+        search_type: 'web', data_state: 'final', include_property_aggregate: false,
+        dimension_filter_groups: [{
+          groupType: 'and', filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+          filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }, { dimension: 'device', expressions: ['MOBILE', 'TABLET'] }],
+        }],
+      });
+      expect(shift).toMatchObject({
+        site_url: args.site_url, earlier_start: args.baseline_start_date, earlier_end: args.baseline_end_date,
+        later_start: args.incident_start_date, later_end: args.incident_end_date,
+        search_type: 'web', data_state: 'final', page_contains: '/de/', countries: ['DEU', 'AUT'],
+        devices: ['mobile', 'tablet'], include_query_page: false, source_pages: 1, source_rows_per_page: 100,
+      });
+      expect(guidance.indexOf('all_days_reported_and_final')).toBeLessThan(guidance.indexOf('diagnostics.query_page_shift'));
+      expect(guidance).toContain('complete_observed');
+      expect(guidance).toContain('property_control');
+      expect(guidance).toContain('independent comparison.status');
+      expect(guidance).toContain('do not infer segment shares or subtract totals');
+      expect(guidance).toContain('preliminary_data_possible');
+      expect(guidance).toContain('not zero');
+      expect(guidance).toContain('Never call indexing.request');
+
+      const { guidance: pairedGuidance, json: [pairedTimeline, pairedShift] } = await render({
+        ...args, shift_detail: 'query_page',
+      });
+      expect(pairedTimeline).toEqual(timeline);
+      expect(pairedShift).toEqual({ ...shift, include_query_page: true, include_gains: true });
+      expect(pairedGuidance).toContain('6 initial Analytics reads');
+      expect(pairedGuidance).toContain('query-page pairs');
+      expect(pairedGuidance).toContain('not proof of a landing-page replacement');
+      expect(pairedGuidance.indexOf('all_days_reported_and_final')).toBeLessThan(pairedGuidance.indexOf('diagnostics.query_page_shift'));
+      await expect(render({ ...args, shift_detail: 'query_page', query: 'Exact Query' })).rejects.toThrow('unpinned');
+      await expect(render({ ...args, shift_detail: 'query_page', page_contains: undefined, page_url: 'https://example.com/De/Tool' })).rejects.toThrow('unpinned');
+      await expect(render({ ...args, shift_detail: 'query_page', search_type: 'discover' })).rejects.toThrow('query-capable');
+      await expect(render({ ...args, shift_detail: 'unbounded' })).rejects.toThrow();
+
+      const { json: [exactTimeline, compare] } = await render({
+        ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool',
+      });
+      expect(exactTimeline.dimension_filter_groups[0].filters).toEqual([
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/De/Tool' },
+      ]);
+      expect(compare).toMatchObject({
+        dimension: 'query', start_date_a: args.incident_start_date, start_date_b: args.baseline_start_date,
+        dimension_filter_groups: exactTimeline.dimension_filter_groups,
+      });
+      const discover = await render({ ...args, search_type: 'discover' });
+      expect(discover.json[1]).toMatchObject({ dimension: 'page', search_type: 'discover' });
+      expect(discover.guidance).not.toContain('diagnostics.query_page_shift');
+      const exactBoth = await render({ ...args, page_contains: undefined, page_url: 'https://example.com/De/Tool', query: 'Exact Query' });
+      expect(exactBoth.json).toHaveLength(1);
+      expect(exactBoth.json[0].dimension_filter_groups[0].filters).toContainEqual({ dimension: 'query', operator: 'equals', expression: 'Exact Query' });
+
+      const countryReview = await render({
+        ...args, baseline_end_date: '2026-10-03', incident_start_date: '2026-10-11',
+        incident_end_date: '2026-10-13', countries: undefined,
+        page_contains: undefined, page_url: 'https://example.com/De/Tool', query: 'Exact Query',
+        shift_detail: 'country',
+      });
+      expect(countryReview.json).toHaveLength(2);
+      expect(countryReview.json[1]).toEqual({
+        site_url: args.site_url, start_date_a: '2026-10-11', end_date_a: '2026-10-13',
+        start_date_b: '2026-10-01', end_date_b: '2026-10-03', dimension: 'country',
+        search_type: 'web', data_state: 'final', sort_by: 'absolute_impression_change', limit: 10, start_row: 0,
+        dimension_filter_groups: [{
+          groupType: 'and', filters: [
+            { dimension: 'page', operator: 'equals', expression: 'https://example.com/De/Tool' },
+            { dimension: 'query', operator: 'equals', expression: 'Exact Query' },
+          ], filterLists: [{ dimension: 'device', expressions: ['MOBILE', 'TABLET'] }],
+        }],
+      });
+      expect(countryReview.json[0].dimension_filter_groups).toEqual(countryReview.json[1].dimension_filter_groups);
+      expect(countryReview.guidance).toContain('two initial Analytics reads');
+      expect(countryReview.guidance).toContain('not page language');
+      expect(countryReview.guidance.indexOf('all_days_reported_and_final')).toBeLessThan(countryReview.guidance.indexOf('call analytics.compare'));
+      expect(countryReview.guidance).not.toContain('diagnostics.query_page_shift');
+
+      for (const search_type of ['web', 'image', 'video', 'news', 'discover', 'googleNews', 'webMultimodal']) {
+        const deviceReview = await render({ ...args, devices: undefined, search_type, shift_detail: 'device' });
+        expect(deviceReview.json).toHaveLength(2);
+        expect(deviceReview.json[1]).toMatchObject({
+          dimension: 'device', search_type, data_state: 'final', sort_by: 'absolute_impression_change',
+          limit: 3, start_row: 0, dimension_filter_groups: deviceReview.json[0].dimension_filter_groups,
+        });
+        expect(deviceReview.json[1].dimension_filter_groups[0].filterLists).toEqual([{ dimension: 'country', expressions: ['DEU', 'AUT'] }]);
+        expect(deviceReview.guidance).toContain('not a crawler device');
+        expect(deviceReview.guidance).toContain('Missing keys are not zero');
+        expect(deviceReview.guidance).not.toContain('diagnostics.query_page_shift');
+      }
+      await expect(render({ ...args, shift_detail: 'country' })).rejects.toThrow('unpinned country');
+      await expect(render({ ...args, countries: undefined, country: 'DEU', shift_detail: 'country' })).rejects.toThrow('unpinned country');
+      await expect(render({ ...args, shift_detail: 'device' })).rejects.toThrow('unpinned device');
+      await expect(render({ ...args, devices: undefined, device: 'mobile', shift_detail: 'device' })).rejects.toThrow('unpinned device');
+
+      const unscoped = await render({ ...args, page_contains: undefined, countries: undefined, devices: undefined });
+      expect(unscoped.json[0]).not.toHaveProperty('dimension_filter_groups');
+      await expect(render({ ...args, incident_end_date: '2026-10-13' })).rejects.toThrow('equal-length');
+      await expect(render({ ...args, incident_start_date: '2026-10-07' })).rejects.toThrow();
+      await expect(render({ ...args, page_url: 'https://other.example/De/Tool' })).rejects.toThrow();
+      await expect(render({ ...args, page_contains: undefined, page_url: 'https://other.example/De/Tool' })).rejects.toThrow();
+      await expect(render({ ...args, search_type: 'discover', query: 'Exact Query' })).rejects.toThrow();
+      await expect(render({ ...args, country: 'DEU' })).rejects.toThrow();
+      const today = getSearchConsoleCalendarDate();
+      await expect(render({ ...args, incident_end_date: today })).rejects.toThrow('finalized');
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -1878,7 +2087,7 @@ describe('Worker orchestration', () => {
     try {
       const result = await prompts['gsc-index-batch-review'].handler({ site_url, inspection_urls });
       const guidance = result.messages[0].content.text;
-      expect(guidance).toContain(JSON.stringify({ site_url, inspection_urls }));
+      expect(guidance).toContain(JSON.stringify({ site_url, inspection_urls, language_code: 'en-US' }));
       expect(guidance).toContain('urls.inspect_many');
       expect(guidance).toContain('20');
       expect(guidance).toContain('per-URL');
@@ -1889,6 +2098,14 @@ describe('Worker orchestration', () => {
       expect(guidance).not.toContain('confirm the remaining per-user URL Inspection safety budget');
       expect(guidance).not.toContain('actual inspection quota consumption');
       expect(guidance).toContain('index_status_counts');
+      expect(guidance).toContain('not_indexed_coverage_groups');
+      expect(guidance).toContain('canonical_comparison');
+      expect(guidance).toContain('directive_evidence');
+      expect(guidance).toContain('X-Robots-Tag');
+      expect(guidance).toContain('differing_positions');
+      expect(guidance).toContain('not a finding of distinct resources');
+      expect(guidance).toContain('never treat a missing summary as zero affected URLs');
+      expect(guidance).toContain('not confirmed live-page root causes');
       expect(guidance).toContain('unknown');
       expect(guidance).toContain('not_indexed');
       expect(guidance).toContain('not a live URL test');
@@ -1907,6 +2124,45 @@ describe('Worker orchestration', () => {
         site_url,
         inspection_urls: [inspection_urls[0]],
       })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('preserves the selected URL Inspection language across guided inspection workflows', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompts = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts;
+    const site_url = 'sc-domain:example.com';
+    const inspection_url = 'https://example.com/De/Tool/';
+    const inspection_urls = [inspection_url, 'https://example.com/sl/'];
+    const cases = [
+      { name: 'gsc-index-status-triage', args: { site_url, inspection_url }, expected: { site_url, inspection_url } },
+      { name: 'gsc-index-batch-review', args: { site_url, inspection_urls: inspection_urls.join('\n') }, expected: { site_url, inspection_urls } },
+      { name: 'gsc-url-index-visibility-review', args: { site_url, page_url: inspection_url, end_date: '2026-11-10', country: 'AUT', search_type: 'image' }, expected: { site_url, inspection_url } },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const { name, args, expected } of cases) {
+        const prompt = prompts[name];
+        for (const language_code of ['de-CH', 'sl-SI', undefined]) {
+          const parsed = await prompt.argsSchema.safeParseAsync({ ...args, ...(language_code === undefined ? {} : { language_code }) });
+          expect(parsed.success, name).toBe(true);
+          const selected = language_code ?? 'en-US';
+          expect(parsed.data?.language_code, name).toBe(selected);
+          const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+          expect(guidance, name).toContain(JSON.stringify({ ...expected, language_code: selected }));
+          expect(guidance, name).toContain('translatable strings');
+        }
+        for (const language_code of ['en_US', '', 'not a tag']) {
+          expect((await prompt.argsSchema.safeParseAsync({ ...args, language_code })).success, name).toBe(false);
+        }
+      }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -1933,20 +2189,32 @@ describe('Worker orchestration', () => {
       expect((await prompt.argsSchema.safeParseAsync({})).success).toBe(true);
       expect((await prompt.argsSchema.safeParseAsync({ site_url: 'sc-domain:example.com' })).success).toBe(true);
       expect((await prompt.argsSchema.safeParseAsync({ site_url: 'javascript:alert(1)' })).success).toBe(false);
-      for (const args of [{}, { site_url: 'sc-domain:example.com' }]) {
+      for (const args of [{}, { site_url: 'sc-domain:example.com' }, { site_url: 'https://example.com/Guide/' }]) {
         const guidance = (await prompt.handler(args)).messages[0].content.text;
         expect(guidance).toContain('server.capabilities');
         expect(guidance).toContain('provider_auth_live_verified');
-        expect(guidance).toContain('sites.list');
-        expect(guidance).toContain('sites.get');
-        expect(guidance).toContain('result_page.has_more');
-        expect(guidance).toContain('result_page.next_start_row');
-        expect(guidance).toContain('at most three pages');
-        expect(guidance).toContain('not verified by this bounded scan');
         expect(guidance).toContain('permissionLevel');
-        expect(guidance).toContain('Do not silently select');
         expect(guidance).toContain('Never call sites.add');
         expect(guidance).toContain(JSON.stringify({ site_url: args.site_url ?? null }));
+        if (args.site_url) {
+          expect(guidance).toContain('call sites.get exactly once');
+          expect(guidance).toContain('Do not call sites.list');
+          expect(guidance).toContain('verification_state');
+          expect(guidance).toContain('siteOwner');
+          expect(guidance).toContain('siteFullUser');
+          expect(guidance).toContain('siteRestrictedUser');
+          expect(guidance).toContain('siteUnverifiedUser');
+          expect(guidance).toContain('do not fall back');
+          expect(guidance).not.toContain('result_page.next_start_row');
+        } else {
+          expect(guidance).toContain('sites.list');
+          expect(guidance).toContain('result_page.has_more');
+          expect(guidance).toContain('result_page.next_start_row');
+          expect(guidance).toContain('at most three pages');
+          expect(guidance).toContain('Do not silently select');
+          expect(guidance).toContain('Do not call sites.get');
+          expect(guidance).toContain('partial list is not a complete property count');
+        }
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
@@ -1984,12 +2252,30 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain(JSON.stringify(args));
       expect(guidance).toContain('sitemaps.list');
       expect(guidance).toContain('sitemaps.get');
+      expect(guidance).toContain('review_filter=needs_review');
+      expect(guidance).toContain('with_unknown_fields counts unique feeds');
+      expect(guidance).toContain('sort_order=review_priority');
+      expect(guidance).toContain('do not sum the repeated health_summary');
       expect(guidance).toContain('result_page.next_start_row');
       expect(guidance).toContain('lastDownloaded');
       expect(guidance).toContain('isPending');
       expect(guidance).toContain('not page indexing');
       expect(guidance).toContain('cross-site');
       expect(guidance).toContain('Never call sitemaps.submit');
+      for (const review_filter of ['unknown_fields', 'errors', 'warnings', 'pending', 'missing_download', 'all']) {
+        const scopedArgs = { ...args, review_filter };
+        expect((await prompt.argsSchema.safeParseAsync(scopedArgs)).success).toBe(true);
+        const scopedGuidance = (await prompt.handler(scopedArgs)).messages[0].content.text;
+        expect(scopedGuidance).toContain(JSON.stringify(scopedArgs));
+        expect(scopedGuidance).toContain(`review_filter=${review_filter}, sort_order=review_priority`);
+        expect(scopedGuidance).not.toContain('review_filter=needs_review');
+        expect(scopedGuidance).toContain('same review_filter and sort_order');
+        if (review_filter === 'unknown_fields') {
+          expect(scopedGuidance).toContain('not necessarily reported issues');
+          expect(scopedGuidance).toContain('at most three matching rows');
+        }
+      }
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, review_filter: 'invalid' })).success).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -2019,6 +2305,8 @@ describe('Worker orchestration', () => {
         ...args,
         sitemap_url: 'javascript:alert(1)',
       })).success).toBe(false);
+      expect((await prompt.argsSchema.safeParseAsync({ ...args, review_filter: 'unknown_fields' })).success).toBe(false);
+      await expect(async () => prompt.handler({ ...args, review_filter: 'unknown_fields' })).rejects.toThrow(/review_filter/);
       const guidance = (await prompt.handler(args)).messages[0].content.text;
       expect(guidance).toContain(JSON.stringify(args));
       expect(guidance).toContain('sitemaps.get');
@@ -2096,6 +2384,67 @@ describe('Worker orchestration', () => {
       expect(guidance).toContain('not measured zero');
       expect(guidance).toContain('not confirmed gained or lost');
       expect(guidance).toContain('only exact provider-returned appearance types');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('prepares a native Search Appearance comparison with exact scope and a non-duplicating fallback', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const prompt = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (args: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-search-appearance-review'];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const base = { site_url: 'sc-domain:example.com', end_date: '2026-11-10', search_type: 'image' };
+    const expected = {
+      site_url: base.site_url, start_date_a: '2026-11-04', end_date_a: '2026-11-10',
+      start_date_b: '2026-10-28', end_date_b: '2026-11-03', search_type: 'image',
+      dimension: 'searchAppearance', data_state: 'final', sort_by: 'absolute_impression_change',
+      observed_only_sample_limit: 3, limit: 100, start_row: 0,
+    };
+    try {
+      for (const [selectors, groups] of [
+        [{}, undefined],
+        [{ page_url: 'https://example.com/Guide/', query: 'Technical SEO', countries: 'deu,aut', devices: 'mobile,desktop' }, [{
+          groupType: 'and',
+          filters: [
+            { dimension: 'page', operator: 'equals', expression: 'https://example.com/Guide/' },
+            { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+          ],
+          filterLists: [
+            { dimension: 'country', expressions: ['DEU', 'AUT'] },
+            { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+          ],
+        }]],
+        [{ page_contains: '/guides/', query_contains: 'seo', country: 'deu', device: 'mobile' }, [{
+          groupType: 'and', filters: [
+            { dimension: 'page', operator: 'contains', expression: '/guides/' },
+            { dimension: 'query', operator: 'contains', expression: 'seo' },
+            { dimension: 'country', operator: 'equals', expression: 'DEU' },
+            { dimension: 'device', operator: 'equals', expression: 'MOBILE' },
+          ],
+        }]],
+        [{ countries: 'deu,aut' }, [{ groupType: 'and', filters: [], filterLists: [
+          { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        ] }]],
+      ] as const) {
+        const parsed = await prompt.argsSchema.safeParseAsync({ ...base, ...selectors });
+        expect(parsed.success).toBe(true);
+        const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
+        const nativeArgs = guidance.split('\n').find((line) => line.startsWith('{') && line.includes('"dimension":"searchAppearance"'));
+        expect(nativeArgs).toBeDefined();
+        expect(JSON.parse(nativeArgs!)).toEqual({ ...expected, ...(groups ? { dimension_filter_groups: groups } : {}) });
+        expect(guidance).toContain('analytics.compare once');
+        expect(guidance).toContain('before any Analytics read');
+        expect(guidance).toContain('Do not run both paths');
+        expect(guidance).toContain('observed_dimension_overlap');
+        expect(guidance).toContain('conflicting concrete');
+        expect(guidance).toContain('pagination');
+      }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -2569,6 +2918,39 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('offers opt-in bounded page movement in the weekly prompt without Google calls', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const weekly = (server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean; data?: Record<string, unknown> }> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+    })._registeredPrompts['gsc-weekly-client-report'];
+    const scope = { site_url: 'sc-domain:example.com', page_contains: '/de/', countries: 'DEU,AUT' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      for (const option of [undefined, 'false', 'true'] as const) {
+        const parsed = await weekly.argsSchema.safeParseAsync({ ...scope, include_page_movers: option });
+        expect(parsed.success).toBe(true);
+        const guidance = (await weekly.handler(parsed.data!)).messages[0].content.text;
+        expect(guidance).toContain(`"include_page_movers":${option === 'true'}`);
+        expect(guidance).toContain('"page_contains":"/de/"');
+        expect(guidance).toContain('"countries":["DEU","AUT"]');
+        expect(guidance).toContain(option === 'true' ? 'six finalized Search Analytics requests' : 'five finalized Search Analytics requests');
+        expect(guidance).toContain('three preliminary');
+        expect(guidance).toContain('aggregate_evidence');
+        expect(guidance).toContain('page_movement_evidence');
+        expect(guidance).toContain('missing_aggregate');
+        expect(guidance).toContain('not new or lost traffic');
+        expect(guidance).toContain('do not rerun the digest');
+      }
+      expect((await weekly.argsSchema.safeParseAsync({ ...scope, include_page_movers: 'yes' })).success).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('omits absent Google-side filters in unscoped and list-only weekly client reports', async () => {
     const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
     const weekly = (server as unknown as {
@@ -2908,6 +3290,9 @@ describe('Worker orchestration', () => {
         expect(text).toContain(expected);
       }
       expect(text).toContain('insights.quick_wins');
+      expect(text).toContain('"min_impressions":100');
+      expect(text).toContain('"min_position":8');
+      expect(text).toContain('"max_position":20');
       expect(text).toContain('insights.page_queries');
       expect(text).toContain('preliminary_data_possible');
       expect(text).toContain('withhold candidate prioritization and action recommendations');
@@ -2946,11 +3331,27 @@ describe('Worker orchestration', () => {
         query_contains: 'technical seo',
         countries: 'deu,usa',
         devices: '["desktop","mobile"]',
+        min_impressions: '250',
+        min_position: '3.5',
+        max_position: '12',
+        max_ctr: '0.02',
       });
       expect(parsed.success).toBe(true);
       const guidance = (await prompt.handler(parsed.data!)).messages[0].content.text;
       expect(guidance).toContain('"countries":["DEU","USA"]');
       expect(guidance).toContain('"devices":["DESKTOP","MOBILE"]');
+      expect(guidance).toContain('"min_impressions":250');
+      expect(guidance).toContain('"min_position":3.5');
+      expect(guidance).toContain('"max_position":12');
+      expect(guidance).toContain('"max_ctr":0.02');
+      await expect(prompt.handler({ ...parsed.data!, min_position: '13' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data!, max_ctr: '2' })).rejects.toThrow();
+      await expect(prompt.handler({ ...parsed.data!, min_impressions: '1.5' })).rejects.toThrow();
+      for (const invalid of ['', '2%', 'NaN']) {
+        expect((await prompt.argsSchema.safeParseAsync({
+          site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28', max_ctr: invalid,
+        })).success).toBe(false);
+      }
       expect(guidance).toContain('insights.quick_wins once');
       expect(guidance).toContain('analytics.query');
       expect(guidance).toContain('filterLists');
@@ -3042,6 +3443,43 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares executable finalized query-overlap arguments with the direct tool bounds', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const registered = server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (input: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+      _registeredTools: Record<string, {
+        inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean }> };
+      }>;
+    };
+    const prompt = registered._registeredPrompts['gsc-query-overlap-review'];
+    const tool = registered._registeredTools['insights.cannibalization'];
+    const base = { site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28' };
+    const defaults = { ...base, search_type: 'web', data_state: 'final' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const render = async (input: Record<string, unknown>) => {
+        const guidance = (await prompt.handler(await prompt.argsSchema.parseAsync(input))).messages[0].content.text;
+        const prepared = JSON.parse(guidance.split('\n').find((line) => line.startsWith('{'))!);
+        expect((await tool.inputSchema.safeParseAsync(prepared)).success).toBe(true);
+        return prepared;
+      };
+      expect(await render(base)).toEqual(defaults);
+      expect(await render({ ...base, query_contains: ' x'.padEnd(121, 'x'), page_contains: '/de/', countries: 'deu,AUT', devices: '["mobile","desktop"]' })).toEqual({
+        ...defaults, query_contains: 'x'.repeat(120), page_contains: '/de/', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+      });
+      expect(await render({ ...base, query: 'Technical SEO', focus_page_url: 'https://example.com/de/Guide', country: 'svn', device: 'tablet', search_type: 'image' })).toEqual({
+        ...defaults, search_type: 'image', query: 'Technical SEO', focus_page_url: 'https://example.com/de/Guide', country: 'SVN', device: 'tablet',
+      });
+      await expect(prompt.argsSchema.parseAsync({ ...base, query_contains: 'x'.repeat(121) })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides a scoped query/page overlap review without asserting cannibalization or making provider calls', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
@@ -3091,7 +3529,7 @@ describe('Worker orchestration', () => {
       });
       const combinedGuidance = combined.messages[0].content.text;
       expect(combinedGuidance).toContain('"countries":["DEU","AUT"]');
-      expect(combinedGuidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(combinedGuidance).toContain('"devices":["mobile","desktop"]');
       expect(combinedGuidance).toContain('insights.cannibalization');
       expect(combinedGuidance).toContain('insights.query_pages');
       expect(combinedGuidance).toContain('combined');
@@ -3102,6 +3540,20 @@ describe('Worker orchestration', () => {
       });
       expect(exact.messages[0].content.text).toContain('"query":"Technical SEO"');
       expect(exact.messages[0].content.text).toContain('case-sensitive');
+      const focused = await prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.com/de/Guide',
+      });
+      expect(focused.messages[0].content.text).toContain('"focus_page_url":"https://example.com/de/Guide"');
+      expect(focused.messages[0].content.text).toContain('not a Google-side page filter');
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.net/de/Guide',
+      })).rejects.toThrow();
+      await expect(prompts['gsc-query-overlap-review'].handler({
+        site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
+        focus_page_url: 'https://example.com/de/Guide', page_contains: '/de/',
+      })).rejects.toThrow(/focus_page_url/);
       await expect(prompts['gsc-query-overlap-review'].handler({
         site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28',
         query: 'Technical SEO', query_contains: 'seo',
@@ -3175,6 +3627,7 @@ describe('Worker orchestration', () => {
     );
     expect(quickWins?.description).toContain('max_ctr');
     expect(quickWins?.description).toContain('after Google pagination');
+    expect(quickWins?.description).toContain('include_page_summary');
   });
 
   it('advertises observed analytics comparison ranking and direction filters in capabilities', async () => {
@@ -3199,6 +3652,7 @@ describe('Worker orchestration', () => {
     expect(comparison?.description).toContain('min_impressions_per_period');
     expect(comparison?.description).toContain('min_baseline_clicks');
     expect(comparison?.description).toContain('min_absolute_click_change');
+    expect(comparison?.description).toContain('observed_common_rows_movement');
     expect(comparison?.description).toContain('before pagination');
     expect(comparison?.description).toContain('Discover');
   });
@@ -3504,6 +3958,7 @@ describe('Worker orchestration', () => {
           content: Array<{ text: string }>;
           structuredContent: {
             sitemaps: Array<{ path: string }>;
+            health_summary: { entries: number; with_errors: number; error_count_unknown: number };
             result_page: {
               has_more: boolean; byte_limit_reached: boolean;
               next_start_row?: number; total_count: number;
@@ -3526,6 +3981,7 @@ describe('Worker orchestration', () => {
       expect(page.byte_limit_reached).toBe(true);
       expect(page.next_start_row).toBe(first.structuredContent.sitemaps.length);
       expect(first.structuredContent.sitemaps[0].path).toContain('/000/');
+      expect(first.structuredContent.health_summary).toMatchObject({ entries: 90, with_errors: 0, error_count_unknown: 0 });
       expect(new TextEncoder().encode(first.content[0].text).byteLength).toBeLessThan(48_000);
       const next = await handler({
         site_url: 'sc-domain:example.com', limit: 90, start_row: page.next_start_row,
@@ -3534,6 +3990,7 @@ describe('Worker orchestration', () => {
         `/${String(page.next_start_row).padStart(3, '0')}/`,
       );
       expect(next.structuredContent.result_page.total_count).toBe(90);
+      expect(next.structuredContent.health_summary).toEqual(first.structuredContent.health_summary);
       globalThis.fetch = async () => response({
         sitemap: [{ path: `https://example.com/${'x'.repeat(55_000)}.xml` }],
       });
@@ -3543,9 +4000,117 @@ describe('Worker orchestration', () => {
       globalThis.fetch = async () => response({ sitemap: [] });
       const empty = await handler({ site_url: 'sc-domain:example.com' });
       expect(empty.structuredContent.sitemaps).toHaveLength(0);
+      expect(empty.structuredContent.health_summary).toMatchObject({ entries: 0, with_errors: 0 });
       expect(empty.structuredContent.result_page).toMatchObject({
         has_more: false, total_count: 0, byte_limit_reached: false,
       });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('filters sitemap review signals before pagination while summarizing the full provider collection', async () => {
+    const server = await createGscMcpServer(
+      {
+        GSC_ACCESS_MODE: 'readonly',
+        TOOL_RATE_LIMITER: {
+          idFromName: (name: string) => name,
+          get: () => ({ take: async () => ({ allowed: true }) }),
+        },
+      } as unknown as Env,
+      { google_id: 'sitemap-review-user', email: 'sitemap-review@example.test' },
+      { getAccessToken: async () => 'access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{
+          structuredContent: {
+            review_filter: string;
+            sort_order: string;
+            sitemaps: Array<{ path: string }>;
+            health_summary: Record<string, unknown>;
+            result_page: { total_count: number; next_start_row?: number };
+          };
+        }>;
+      }>;
+    })._registeredTools['sitemaps.list'].handler;
+    const downloaded = '2026-09-14T08:30:00Z';
+    const sitemap: SitemapEntry[] = [
+      { path: 'https://example.com/z.xml', errors: '0', warnings: '0', isPending: false, lastDownloaded: downloaded },
+      { path: 'https://example.com/d.xml', errors: null, warnings: null, isPending: null, lastDownloaded: null },
+      { path: 'https://example.com/c.xml', errors: '0', warnings: '2', isPending: false, lastDownloaded: downloaded },
+      { path: 'https://example.com/b.xml', errors: '9223372036854775807', warnings: '1', isPending: true, lastDownloaded: downloaded },
+      { path: 'https://example.com/a.xml', errors: '0', warnings: '0', isPending: false, lastDownloaded: downloaded },
+    ];
+    const args = { site_url: 'sc-domain:example.com', sitemap_index: 'https://feeds.example.net/index.xml' };
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      expect(new URL(requestUrl(input)).searchParams.get('sitemapIndex')).toBe(args.sitemap_index);
+      return response({ sitemap });
+    });
+    try {
+      globalThis.fetch = fetchMock;
+      const first = (await handler({ ...args, review_filter: 'needs_review', limit: 1 })).structuredContent;
+      expect(first.review_filter).toBe('needs_review');
+      expect(first.sitemaps.map(row => row.path)).toEqual(['https://example.com/b.xml']);
+      expect(first.result_page).toMatchObject({ total_count: 3, next_start_row: 1 });
+      expect(first.health_summary).toMatchObject({
+        entries: 5, needs_review: 3, with_errors: 1, with_warnings: 2, pending: 1,
+        error_count_unknown: 1, warning_count_unknown: 1, pending_unknown: 1, download_time_unknown: 1,
+        with_unknown_fields: 1,
+      });
+      const second = (await handler({ ...args, review_filter: 'needs_review', start_row: 1, limit: 2 })).structuredContent;
+      expect(second.sitemaps.map(row => row.path)).toEqual(['https://example.com/c.xml', 'https://example.com/d.xml']);
+      expect(second.health_summary).toEqual(first.health_summary);
+      for (const [review_filter, paths] of [
+        ['errors', ['b']], ['warnings', ['b', 'c']], ['pending', ['b']], ['missing_download', ['d']],
+      ] as const) {
+        const filtered = (await handler({ ...args, review_filter })).structuredContent;
+        expect(filtered.sitemaps.map(row => row.path)).toEqual(paths.map(path => `https://example.com/${path}.xml`));
+        expect(filtered.health_summary).toEqual(first.health_summary);
+      }
+      const all = (await handler(args)).structuredContent;
+      expect(all.review_filter).toBe('all');
+      expect(all.sort_order).toBe('path');
+      expect(all.result_page.total_count).toBe(5);
+      expect(all.sitemaps.map(row => row.path)).toEqual(['a', 'b', 'c', 'd', 'z'].map(path => `https://example.com/${path}.xml`));
+      expect(all.health_summary).toEqual(first.health_summary);
+      // Move the highest-priority issues behind lower-priority paths.
+      sitemap[3].path = 'https://example.com/y.xml';
+      sitemap.push(
+        { path: 'https://example.com/x.xml', errors: '1', warnings: '0', isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/e.xml', errors: '0', warnings: '0', isPending: true, lastDownloaded: downloaded },
+      );
+      const priorityArgs = { ...args, review_filter: 'needs_review', sort_order: 'review_priority', limit: 2 };
+      const priority = (await handler(priorityArgs)).structuredContent;
+      expect(priority.sort_order).toBe('review_priority');
+      expect(priority.sitemaps.map(row => row.path)).toEqual(['x', 'y'].map(path => `https://example.com/${path}.xml`));
+      expect(priority.result_page).toMatchObject({ total_count: 5, next_start_row: 2 });
+      const priorityNext = (await handler({ ...priorityArgs, start_row: 2, limit: 3 })).structuredContent;
+      expect(priorityNext.sitemaps.map(row => row.path)).toEqual(['c', 'e', 'd'].map(path => `https://example.com/${path}.xml`));
+      expect(priorityNext.health_summary).toEqual(priority.health_summary);
+      const pathOrdered = (await handler({ ...args, review_filter: 'needs_review', limit: 2 })).structuredContent;
+      expect(pathOrdered.sitemaps.map(row => row.path)).toEqual(['c', 'd'].map(path => `https://example.com/${path}.xml`));
+      expect(pathOrdered.health_summary).toEqual(priority.health_summary);
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+      // An omitted error count is not a reported issue, even with a known download.
+      sitemap.push(
+        { path: 'https://example.com/f.xml', warnings: '0', isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/g.xml', errors: '0', warnings: null, isPending: false, lastDownloaded: downloaded },
+        { path: 'https://example.com/h.xml', errors: '0', warnings: '0', lastDownloaded: downloaded },
+        { path: 'https://example.com/i.xml', errors: '0', warnings: '0', isPending: false },
+      );
+      const gapArgs = { ...args, review_filter: 'unknown_fields', limit: 1 };
+      const gaps = (await handler(gapArgs)).structuredContent;
+      expect(gaps.review_filter).toBe('unknown_fields');
+      expect(gaps.sitemaps.map(row => row.path)).toEqual(['https://example.com/d.xml']);
+      expect(gaps.result_page).toMatchObject({ total_count: 5, next_start_row: 1 });
+      expect(gaps.health_summary).toMatchObject({ entries: 11, needs_review: 6, with_unknown_fields: 5, error_count_unknown: 2, warning_count_unknown: 2, pending_unknown: 2, download_time_unknown: 2 });
+      const nextGap = (await handler({ ...gapArgs, start_row: 1, limit: 4 })).structuredContent;
+      expect(nextGap.sitemaps.map(row => row.path)).toEqual(['f', 'g', 'h', 'i'].map(path => `https://example.com/${path}.xml`));
+      expect(nextGap.result_page).toMatchObject({ total_count: 5, has_more: false });
+      expect(nextGap.health_summary).toEqual(gaps.health_summary);
+      expect(fetchMock).toHaveBeenCalledTimes(12);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -4557,6 +5122,91 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('groups known non-indexed URLs by exact provider coverage label without extra reads', async () => {
+    const take = vi.fn(async () => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: {
+        idFromName: (name: string) => name,
+        get: () => ({ take }),
+      } } as unknown as Env,
+      { google_id: 'coverage-group-user', email: 'coverage-group@example.test' },
+      { getAccessToken: async () => 'test-access-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['urls.inspect_many'].handler;
+    const originalFetch = globalThis.fetch;
+    const inspectionUrls = Array.from({ length: 10 }, (_, i) => `https://example.com/${i + 1}`);
+    const statuses = [
+      { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://example.com/A', userCanonical: 'https://example.com/a', robotsTxtState: 'ALLOWED', indexingState: 'BLOCKED_BY_META_TAG' },
+      { verdict: 'FAIL', coverageState: 'Discovered - currently not indexed', googleCanonical: 'https://example.com/2', userCanonical: 'https://example.com/2', robotsTxtState: 'DISALLOWED', indexingState: 'INDEXING_STATE_UNSPECIFIED' },
+      { verdict: 'FAIL', coverageState: 'Crawled - currently not indexed', indexingState: 'BLOCKED_BY_HTTP_HEADER' },
+      { verdict: 'PASS', coverageState: 'Crawled - currently not indexed', googleCanonical: 'https://other.example/4', userCanonical: 'https://example.com/4', robotsTxtState: 'ALLOWED', indexingState: 'INDEXING_ALLOWED' },
+      { verdict: 'PARTIAL', coverageState: 'Crawled - currently not indexed', googleCanonical: 'not a URL', userCanonical: 'https://example.com/5', robotsTxtState: 'ROBOTS_TXT_STATE_UNSPECIFIED', indexingState: 'BLOCKED_BY_ROBOTS_TXT' },
+      { verdict: 'NEUTRAL', googleCanonical: '', userCanonical: 'https://example.com/6', robotsTxtState: 'FUTURE_ENUM', indexingState: 'FUTURE_ENUM' },
+      { verdict: 'FAIL', coverageState: 'x'.repeat(1_000), robotsTxtState: 'DISALLOWED', indexingState: 'BLOCKED_BY_META_TAG' },
+      undefined,
+      { verdict: 'NEUTRAL', coverageState: 'crawled - currently not indexed', googleCanonical: 'https://example.com/9', userCanonical: 'https://example.com/9', robotsTxtState: 'ALLOWED', indexingState: 'INDEXING_ALLOWED' },
+      { verdict: 'FAIL', coverageState: '   ', googleCanonical: 'ftp://example.com/10', userCanonical: 'https://example.com/10' },
+    ];
+    let providerCalls = 0;
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        providerCalls += 1;
+        const url = (JSON.parse(String(init?.body)) as { inspectionUrl: string }).inspectionUrl;
+        const status = statuses[inspectionUrls.indexOf(url)];
+        return status
+          ? response({ inspectionResult: { indexStatusResult: status } })
+          : new Response('not found', { status: 404 });
+      };
+      const result = await handler({
+        site_url: 'sc-domain:example.com',
+        inspection_urls: inspectionUrls,
+      }) as {
+        content: Array<{ text: string }>;
+        structuredContent: {
+          index_status_counts: { indexed: number; not_indexed: number; unknown: number };
+          not_indexed_coverage_groups: unknown;
+          canonical_comparison: unknown;
+          directive_evidence: unknown;
+          failed_count: number;
+          results: Array<{ inspection_url: string }>;
+        };
+      };
+      const payload = result.structuredContent;
+      expect(payload.index_status_counts).toEqual({ indexed: 1, not_indexed: 7, unknown: 1 });
+      expect(payload.failed_count).toBe(1);
+      expect(payload.results.map((entry) => entry.inspection_url)).toEqual(inspectionUrls);
+      expect(payload.not_indexed_coverage_groups).toEqual({
+        groups: [
+          { coverage_state: 'Crawled - currently not indexed', result_positions: [1, 3] },
+          { coverage_state: 'Discovered - currently not indexed', result_positions: [2] },
+          { coverage_state: 'crawled - currently not indexed', result_positions: [9] },
+        ],
+        unavailable_positions: [6, 10],
+        omitted_positions: [7],
+      });
+      expect(JSON.parse(result.content[0].text).not_indexed_coverage_groups).toEqual(payload.not_indexed_coverage_groups);
+      expect(payload.canonical_comparison).toEqual({
+        matching_positions: [2, 9],
+        differing_positions: [1, 4],
+        unavailable_positions: [3, 5, 6, 7, 10],
+      });
+      expect(JSON.parse(result.content[0].text).canonical_comparison).toEqual(payload.canonical_comparison);
+      expect(payload.directive_evidence).toEqual({
+        robots_txt: { allowed_positions: [1, 4, 9], disallowed_positions: [2, 7], unavailable_positions: [3, 5, 6, 10] },
+        indexing: { allowed_positions: [4, 9], meta_tag_blocked_positions: [1, 7], http_header_blocked_positions: [3], unavailable_positions: [2, 5, 6, 10] },
+      });
+      expect(JSON.parse(result.content[0].text).directive_evidence).toEqual(payload.directive_evidence);
+      expect(providerCalls).toBe(10);
+      expect(take).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('bounds large URL Inspection batches while preserving every URL status', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const limiter = {
@@ -4597,6 +5247,10 @@ describe('Worker orchestration', () => {
               coverageState: inspectionUrl.endsWith('/huge-a')
                 ? 'oversized-status-'.repeat(5_000)
                 : 'Submitted and indexed',
+              googleCanonical: 'https://example.com/canonical',
+              userCanonical: inspectionUrl,
+              robotsTxtState: inspectionUrl.endsWith('/huge-a') ? 'DISALLOWED' : 'ALLOWED',
+              indexingState: inspectionUrl.endsWith('/huge-b') ? 'BLOCKED_BY_HTTP_HEADER' : 'INDEXING_ALLOWED',
             },
             richResultsResult: {
               details: inspectionUrl.endsWith('/small') ? 'normal' : 'x'.repeat(65_000),
@@ -4615,6 +5269,9 @@ describe('Worker orchestration', () => {
           succeeded_count: number;
           failed_count: number;
           index_status_counts: { indexed: number; not_indexed: number; unknown: number };
+          not_indexed_coverage_groups: unknown;
+          canonical_comparison: unknown;
+          directive_evidence: unknown;
           raw_results_omitted_count: number;
           results: Array<{
             inspection_url: string;
@@ -4632,7 +5289,21 @@ describe('Worker orchestration', () => {
       expect(payload.succeeded_count).toBe(4);
       expect(payload.failed_count).toBe(1);
       expect(payload.index_status_counts).toEqual({ indexed: 2, not_indexed: 1, unknown: 1 });
+      expect(payload.not_indexed_coverage_groups).toEqual({
+        groups: [{ coverage_state: 'Submitted and indexed', result_positions: [4] }],
+        unavailable_positions: [],
+        omitted_positions: [],
+      });
       expect(payload.results.map((entry) => entry.inspection_url)).toEqual(inspectionUrls);
+      expect(payload.canonical_comparison).toEqual({
+        matching_positions: [],
+        differing_positions: [1, 2, 4, 5],
+        unavailable_positions: [],
+      });
+      expect(payload.directive_evidence).toEqual({
+        robots_txt: { allowed_positions: [2, 4, 5], disallowed_positions: [1], unavailable_positions: [] },
+        indexing: { allowed_positions: [1, 2, 5], meta_tag_blocked_positions: [], http_header_blocked_positions: [4], unavailable_positions: [] },
+      });
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'indexed')).toHaveLength(2);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'not_indexed')).toHaveLength(1);
       expect(payload.results.filter((entry) => entry.index_status_summary?.indexed_state === 'unknown')).toHaveLength(1);
@@ -5355,6 +6026,141 @@ describe('Worker orchestration', () => {
       }) as { isError?: boolean };
       expect(conflicting.isError).toBe(true);
       expect(requests).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('preserves exact and combined searcher scope through every query/page-shift RPC read', async () => {
+    const user = 'exact-shift-user';
+    await saveUser(workerEnv, user, 'shift@example.test', 'shift-refresh');
+    const query = 'SEO Audit';
+    const page = 'https://example.com/Guide/?ref=one';
+    const base = {
+      site_url: 'sc-domain:example.com',
+      earlier_start: '2026-08-01', earlier_end: '2026-08-07',
+      later_start: '2026-08-08', later_end: '2026-08-14',
+      countries: ['deu', 'AUT'], devices: ['mobile', 'desktop'],
+      search_type: 'image', data_state: 'final',
+    };
+    const requests: Array<Record<string, unknown>> = [];
+    const originalFetch = globalThis.fetch;
+    let tokenRequests = 0;
+    const call = async (args: Record<string, unknown>) => {
+      const reply = await mcpApiHandler.fetch(new Request('https://worker.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'MCP-Protocol-Version': '2025-06-18',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'diagnostics.query_page_shift', arguments: args },
+        }),
+      }), workerEnv, {
+        props: { google_id: user, email: 'shift@example.test' },
+      } as unknown as ExecutionContext);
+      expect(reply.status).toBe(200);
+      return await readMcpJsonRpc(reply) as {
+        error?: unknown;
+        result?: { isError?: boolean; structuredContent?: Record<string, unknown> };
+      };
+    };
+    try {
+      globalThis.fetch = async (request: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(request);
+        if (url === GOOGLE_TOKEN_URL) {
+          tokenRequests++;
+          return response({ access_token: 'shift-token', expires_in: 3600 });
+        }
+        expect(url).toBe('https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query');
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(body);
+        const keys = (body.dimensions as string[]).map((dimension) => dimension === 'query' ? query : page);
+        const earlier = body.startDate === base.earlier_start;
+        const clicks = earlier ? 12 : 5;
+        const combinedOnly = (body.dimensionFilterGroups as Array<{ filters: unknown[] }>)[0].filters.length === 0;
+        const observedClicks = combinedOnly ? (earlier ? 5 : 12) : clicks;
+        const impressions = combinedOnly && !earlier ? 200 : 100;
+        const position = combinedOnly ? (earlier ? 9 : 5) : 7;
+        return response({ rows: [{ keys, clicks: observedClicks, impressions, ctr: observedClicks / impressions, position }] });
+      };
+      for (const invalid of [
+        { query, query_contains: 'seo' },
+        { page_url: page, page_contains: '/Guide/' },
+        { page_url: 'https://unrelated.test/Guide/' },
+        { country: 'DEU' },
+        { device: 'mobile' },
+        { countries: ['deu', 'DEU'] },
+        { devices: ['mobile', 'mobile'] },
+        { query: '   ' },
+      ]) {
+        const envelope = await call({ ...base, ...invalid });
+        expect(Boolean(envelope.error) || envelope.result?.isError === true).toBe(true);
+      }
+      expect(tokenRequests).toBe(0);
+      expect(requests).toHaveLength(0);
+
+      const exact = await call({ ...base, query, page_url: page });
+      expect(exact.error).toBeUndefined();
+      expect(exact.result?.isError).not.toBe(true);
+      expect(exact.result?.structuredContent).toMatchObject({
+        filters: {
+          query, page_url: page, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+          country: null, device: null, query_contains: null, page_contains: null,
+        },
+        request_budget: { reserved_search_analytics_calls: 6, actual_initial_calls: 6 },
+      });
+      expect(requests).toHaveLength(6);
+      const defaultAnalyses = exact.result?.structuredContent?.analyses as Array<Record<string, unknown>>;
+      expect(defaultAnalyses).toHaveLength(3);
+      for (const analysis of defaultAnalyses) expect(analysis).not.toHaveProperty('ranked_gains');
+      const lists = [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ];
+      const dimensions = [['query'], ['page'], ['query', 'page']];
+      for (const [index, body] of requests.entries()) {
+        expect(body).toMatchObject({
+          dimensions: dimensions[Math.floor(index / 2)],
+          startDate: index % 2 === 0 ? base.earlier_start : base.later_start,
+          endDate: index % 2 === 0 ? base.earlier_end : base.later_end,
+          type: 'image', dataState: 'final',
+        });
+        expect(body.dimensionFilterGroups).toEqual([{
+          groupType: 'and',
+          filters: [
+            { dimension: 'query', operator: 'equals', expression: query },
+            { dimension: 'page', operator: 'equals', expression: page },
+          ],
+          filterLists: lists,
+        }]);
+      }
+
+      const combinedOnly = await call({ ...base, include_query_page: false, include_gains: true });
+      expect(combinedOnly.error).toBeUndefined();
+      expect(combinedOnly.result?.isError).not.toBe(true);
+      expect(combinedOnly.result?.structuredContent).toMatchObject({
+        filters: { query: null, page_url: null, countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'] },
+        request_budget: { reserved_search_analytics_calls: 4, actual_initial_calls: 4 },
+        analyses: [
+          { dimension: 'query', ranked_gains: {
+            clicks: [{ keys: [query], change: { clicks: 7 } }],
+            impressions: [{ keys: [query], change: { impressions: 100 } }],
+            average_position: [{ keys: [query], change: { position: -4 } }],
+          } },
+          { dimension: 'page', ranked_gains: {
+            clicks: [{ keys: [page], change: { clicks: 7 } }],
+            impressions: [{ keys: [page], change: { impressions: 100 } }],
+            average_position: [{ keys: [page], change: { position: -4 } }],
+          } },
+        ],
+      });
+      expect(requests).toHaveLength(10);
+      for (const body of requests.slice(6)) {
+        expect(body.dimensionFilterGroups).toEqual([{ groupType: 'and', filters: [], filterLists: lists }]);
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -6256,6 +7062,7 @@ describe('Worker orchestration', () => {
         dimension: 'page', search_type: 'webMultimodal',
       }, 100);
       expect(compare).not.toContain('Output validation error');
+      expect(compare).toContain('observed_common_rows_movement');
       expect(providerTypes).toEqual(['webMultimodal', 'webMultimodal', 'webMultimodal']);
     } finally {
       globalThis.fetch = originalFetch;
@@ -6975,6 +7782,64 @@ describe('Worker orchestration', () => {
       expect(defaultResult.structuredContent.page_contains).toBeNull();
       expect(defaultResult.structuredContent.quick_wins).toHaveLength(2);
       expect(requests).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('summarizes qualifying exact quick-win pages before result pagination without extra reads', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'quick-wins-page-summary-user', email: 'quick-wins-page-summary@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const originalFetch = globalThis.fetch;
+    const page = 'https://example.com/Guide';
+    const rows = [
+      { keys: ['a', page], clicks: 2, impressions: 120, ctr: 0.016, position: 11 },
+      { keys: ['b', page], clicks: 1, impressions: 130, ctr: 0.008, position: 12 },
+      ...Array.from({ length: 11 }, (_, i) => ({
+        keys: ['other', 'https://example.com/page-' + i], clicks: 1, impressions: 200, ctr: 0.005, position: 12,
+      })),
+      { keys: ['excluded CTR', page], clicks: 80, impressions: 1000, ctr: 0.08, position: 11 },
+    ];
+    let requests = 0;
+    try {
+      globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(JSON.parse(String(init?.body)).dimensions).toEqual(['query', 'page']);
+        requests += 1;
+        return response({ rows });
+      };
+      const args = {
+        site_url: 'sc-domain:example.com', start_date: '2026-07-01', end_date: '2026-07-31',
+        min_impressions: 120, min_position: 11, max_position: 12, max_ctr: 0.02, limit: 1, start_row: 0,
+      };
+      const ordinary = await registered['insights.quick_wins'].handler(args) as { structuredContent: Record<string, unknown> };
+      expect(ordinary.structuredContent).not.toHaveProperty('page_summary');
+      expect(ordinary.structuredContent).toMatchObject({ min_impressions: 120, min_position: 11, max_position: 12, max_ctr: 0.02 });
+      const first = await registered['insights.quick_wins'].handler({ ...args, include_page_summary: true }) as {
+        structuredContent: { page_summary: { pages: unknown[] }; quick_wins: unknown[] };
+      };
+      expect(first.structuredContent.quick_wins).toHaveLength(1);
+      expect(first.structuredContent.page_summary).toMatchObject({
+        qualifying_page_count: 12,
+        qualifying_query_page_rows: 13,
+        pages_truncated: true,
+        byte_limit_reached: false,
+        note: expect.stringContaining('not true landing-page totals'),
+      });
+      expect(first.structuredContent.page_summary.pages).toHaveLength(10);
+      expect(first.structuredContent.page_summary.pages[0]).toEqual({
+        page, qualifying_query_page_rows: 2, observed_clicks: 3, observed_impressions: 250,
+      });
+      const next = await registered['insights.quick_wins'].handler({ ...args, include_page_summary: true, start_row: 1 }) as {
+        structuredContent: { page_summary: unknown };
+      };
+      expect(next.structuredContent.page_summary).toEqual(first.structuredContent.page_summary);
+      expect(requests).toBe(3);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -7713,6 +8578,89 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('focuses overlap candidates on one exact page without removing competing pages from the denominator', async () => {
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'cannibal-focus-user', email: 'cannibal-focus@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const registered = (server as unknown as {
+      _registeredTools: Record<string, { handler: (args: Record<string, unknown>) => Promise<unknown> }>;
+    })._registeredTools;
+    const focus = 'https://example.com/de/Guide';
+    const rows = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        keys: ['target topic', 'https://example.com/en/competitor-' + i], impressions: 200,
+      })),
+      { keys: ['target topic', focus], impressions: 100 },
+      { keys: ['target topic', 'https://example.com/de/guide'], impressions: 50 },
+      { keys: ['other topic', 'https://example.com/en/a'], impressions: 2000 },
+      { keys: ['other topic', 'https://example.com/en/b'], impressions: 1000 },
+      { keys: ['case mismatch', 'https://example.com/de/guide'], impressions: 500 },
+      { keys: ['case mismatch', 'https://example.com/en/b'], impressions: 500 },
+      { keys: ['below threshold', focus], impressions: 1 },
+      { keys: ['below threshold', 'https://example.com/en/b'], impressions: 500 },
+      { keys: ['below threshold', 'https://example.com/en/c'], impressions: 500 },
+      { keys: ['second target topic', focus], impressions: 100 },
+      { keys: ['second target topic', 'https://example.com/en/b'], impressions: 150 },
+    ].map((row) => ({ ...row, clicks: 10, ctr: 0.05, position: 12 }));
+    const originalFetch = globalThis.fetch;
+    let requests = 0;
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date: '2026-07-01',
+      end_date: '2026-07-31',
+      min_impressions: 1,
+      min_page_percentage: 1,
+      focus_page_url: focus,
+      limit: 1,
+      start_row: 0,
+    };
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        expect(requestUrl(input)).toBe(
+          'https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query',
+        );
+        const body = JSON.parse(String(init?.body));
+        expect(body.dimensions).toEqual(['query', 'page']);
+        expect(body.dimensionFilterGroups).toBeUndefined();
+        requests += 1;
+        return response({ rows });
+      };
+      const read = async (start_row: number) => (await registered['insights.cannibalization'].handler({
+        ...args, start_row,
+      })) as { structuredContent: {
+        focus_page_url: string;
+        scope_note: string;
+        candidates: Array<{ query: string; total_impressions: number; page_count: number; pages_truncated: boolean; pages: Array<{ page: string; impression_share: number }> }>;
+        result_page: { total_count: number; next_start_row?: number; has_more: boolean };
+      } };
+      const first = (await read(0)).structuredContent;
+      expect(first.focus_page_url).toBe(focus);
+      expect(first.scope_note).toContain('not a Google-side page filter');
+      expect(first.result_page).toMatchObject({ total_count: 2, next_start_row: 1, has_more: true });
+      expect(first.candidates).toHaveLength(1);
+      expect(first.candidates[0]).toMatchObject({
+        query: 'target topic', total_impressions: 2150, page_count: 12, pages_truncated: true,
+      });
+      expect(first.candidates[0].pages[0]).toMatchObject({ page: focus, impression_share: 4.7 });
+      expect(first.candidates[0].pages.some((page) => page.page.includes('/en/'))).toBe(true);
+      const second = (await read(1)).structuredContent;
+      expect(second.candidates.map((candidate) => candidate.query)).toEqual(['second target topic']);
+      expect(second.result_page).toMatchObject({ total_count: 2, has_more: false });
+      expect(requests).toBe(2);
+      await expect(registered['insights.cannibalization'].handler({
+        ...args, focus_page_url: 'https://other.example.net/guide',
+      })).rejects.toThrow();
+      await expect(registered['insights.cannibalization'].handler({
+        ...args, page_contains: '/de/',
+      })).rejects.toThrow(/focus_page_url/);
+      expect(requests).toBe(2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('retains provider-filtered Unicode query matches in cannibalization evidence', async () => {
     const server = await createGscMcpServer(
       workerEnv,
@@ -8418,9 +9366,9 @@ describe('Worker orchestration', () => {
         ] });
       };
 
-      const analyze = async (classification_filter?: string) => {
+      const analyze = async (classification_filter?: string, start_row = 0, limit = 10) => {
         const result = await registered['insights.content_decay'].handler({
-          site_url: 'sc-domain:example.com', compare_days: 14,
+          site_url: 'sc-domain:example.com', compare_days: 14, start_row, limit,
           ...(classification_filter ? { classification_filter } : {}),
         });
         return (result as { structuredContent: {
@@ -8428,17 +9376,24 @@ describe('Worker orchestration', () => {
           min_click_loss: number | null;
           assessment_count: number;
           decay_count: number;
+          observed_decay_by_classification: Record<string, { page_count: number; click_loss: number }>;
           decay_results: Array<{ page: string; classification: string }>;
           observed_page_overlap: { comparable_count: number };
           result_page: { total_count: number };
         } }).structuredContent;
       };
 
-      const all = await analyze();
+      const all = await analyze(undefined, 0, 2);
       expect(all.classification_filter).toBe('all');
       expect(all.decay_results.map((r) => r.classification)).toEqual([
-        'likely_decay', 'weak_insufficient_evidence', 'improving_visibility_with_click_volatility',
+        'likely_decay', 'weak_insufficient_evidence',
       ]);
+      expect(all.result_page.total_count).toBe(3);
+      expect(all.observed_decay_by_classification).toEqual({
+        likely_decay: { page_count: 1, click_loss: 50 },
+        weak_insufficient_evidence: { page_count: 1, click_loss: 2 },
+        improving_visibility_with_click_volatility: { page_count: 1, click_loss: 2 },
+      });
       const likely = await analyze('likely_decay');
       expect(likely.classification_filter).toBe('likely_decay');
       expect(likely.decay_results.map((r) => r.page)).toEqual(['https://example.com/declining']);
@@ -8446,8 +9401,10 @@ describe('Worker orchestration', () => {
       expect(likely.assessment_count).toBe(3);
       expect(likely.decay_count).toBe(1);
       expect(likely.observed_page_overlap.comparable_count).toBe(3);
+      expect(likely.observed_decay_by_classification).toEqual(all.observed_decay_by_classification);
       const improving = await analyze('improving_visibility_with_click_volatility');
       expect(improving.decay_results.map((r) => r.page)).toEqual(['https://example.com/improving']);
+      expect(improving.observed_decay_by_classification).toEqual(all.observed_decay_by_classification);
       expect(all.min_click_loss).toBeNull();
       expect(requests).toBe(6);
     } finally {
@@ -8487,6 +9444,7 @@ describe('Worker orchestration', () => {
           assessment_count: number;
           decay_count: number;
           observed_click_loss: { all_declining_pages: number; likely_decay_pages: number; note: string };
+          observed_decay_by_classification: Record<string, { page_count: number; click_loss: number }>;
           decay_results: Array<{ page: string }>;
           observed_page_overlap: { comparable_count: number };
           result_page: { total_count: number };
@@ -8500,6 +9458,11 @@ describe('Worker orchestration', () => {
       expect(prioritized.decay_count).toBe(1);
       expect(prioritized.observed_click_loss.all_declining_pages).toBe(52);
       expect(prioritized.observed_click_loss.likely_decay_pages).toBe(50);
+      expect(prioritized.observed_decay_by_classification).toEqual({
+        likely_decay: { page_count: 1, click_loss: 50 },
+        weak_insufficient_evidence: { page_count: 1, click_loss: 2 },
+        improving_visibility_with_click_volatility: { page_count: 0, click_loss: 0 },
+      });
       expect(prioritized.observed_click_loss.note).toContain('not property-wide');
       expect((prioritized as unknown as { observed_click_gain: { all_gaining_pages: number; gaining_page_count: number } }).observed_click_gain).toMatchObject({
         all_gaining_pages: 0, gaining_page_count: 0,
@@ -8514,6 +9477,7 @@ describe('Worker orchestration', () => {
       expect(combined.assessment_count).toBe(2);
       expect(combined.result_page.total_count).toBe(0);
       expect(combined.observed_click_loss).toEqual(prioritized.observed_click_loss);
+      expect(combined.observed_decay_by_classification).toEqual(prioritized.observed_decay_by_classification);
       expect(requests).toBe(6);
     } finally {
       globalThis.fetch = originalFetch;
@@ -8855,13 +9819,17 @@ describe('Worker orchestration', () => {
           return response({ rows: scenario.rows, metadata: { firstIncompleteDate: scenario.boundary } });
         };
         const result = await registered['indexing.list_pages'].handler({
-          site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', row_limit: 10, start_row: 0,
+          site_url: 'sc-domain:example.com', start_date: '2026-06-01', end_date: '2026-06-07', row_limit: 1, start_row: 0,
         }) as { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
         expect(result.structuredContent).toMatchObject({
           preliminary_data_possible: scenario.preliminary,
           metadata: { first_incomplete_date: scenario.boundary },
         });
         expect(result.structuredContent.pages).toHaveLength(scenario.rows.length);
+        expect(result.structuredContent).not.toHaveProperty('next_page_arguments');
+        if (scenario.rows.length === 1) {
+          expect(result.structuredContent.result_page).toMatchObject({ has_more: true, next_start_row: 1 });
+        }
         expect(String(result.structuredContent.note).includes('Preliminary Search Console metrics')).toBe(scenario.preliminary);
         expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
       }
@@ -8894,31 +9862,34 @@ describe('Worker orchestration', () => {
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           requests.push(body);
           return response({ rows: body.startRow === 0 ? [{
-            keys: ['https://example.com/de/guide/'], clicks: 2, impressions: 40, ctr: 0.05, position: 8,
+            keys: ['https://example.com/de/Guide/'], clicks: 2, impressions: 40, ctr: 0.05, position: 8,
           }] : [] });
         }
         throw new Error(`Unexpected outbound request: ${url}`);
       };
-      const scope = { site_url: 'sc-domain:example.com', query: 'Technical SEO', search_type: 'image', country: 'deu', row_limit: 1 };
+      const scope = { site_url: 'sc-domain:example.com', page_url: 'https://example.com/de/Guide/', query: 'Technical SEO', search_type: 'image', country: 'deu', devices: ['desktop', 'mobile'], row_limit: 1 };
       type PageResult = { content: Array<{ text: string }>; structuredContent: {
         site_url: string; start_date: string; end_date: string;
         result_page: { has_more: boolean; next_start_row?: number };
+        next_page_arguments?: Record<string, unknown>;
       } };
       const first = await registered['indexing.list_pages'].handler(scope) as PageResult;
       expect(first.structuredContent).toMatchObject({
         site_url: scope.site_url, start_date: '2026-10-23', end_date: '2026-11-21',
         result_page: { has_more: true, next_start_row: 1 },
       });
+      expect(first.structuredContent.next_page_arguments).toEqual({
+        ...scope, country: 'DEU', start_date: '2026-10-23', end_date: '2026-11-21', start_row: 1,
+      });
       expect(JSON.parse(first.content[0].text)).toEqual(first.structuredContent);
       vi.setSystemTime(new Date('2026-11-25T08:01:00Z'));
-      const { site_url, start_date, end_date, result_page } = first.structuredContent;
-      const next = await registered['indexing.list_pages'].handler({
-        ...scope, site_url, start_date, end_date, start_row: result_page.next_start_row,
-      }) as PageResult;
+      const { site_url, start_date, end_date, next_page_arguments } = first.structuredContent;
+      const next = await registered['indexing.list_pages'].handler(next_page_arguments!) as PageResult;
       expect(requests).toHaveLength(2);
       expect(requests[0]).toMatchObject({ startDate: '2026-10-23', endDate: '2026-11-21', startRow: 0 });
       expect(requests[1]).toEqual({ ...requests[0], startRow: 1 });
       expect(next.structuredContent).toMatchObject({ site_url, start_date, end_date, result_page: { has_more: false } });
+      expect(next.structuredContent).not.toHaveProperty('next_page_arguments');
     } finally {
       globalThis.fetch = originalFetch;
       vi.useRealTimers();
@@ -9404,6 +10375,150 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('compares native branded categories in two scoped reads without imputing an absent category', async () => {
+    await saveUser(workerEnv, 'native-brand-compare-user', 'brand-compare@example.test', 'brand-compare-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'native-brand-compare-user', email: 'brand-compare@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const compare = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParse: (value: unknown) => { success: boolean } };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['analytics.compare'];
+    const filters = [{ groupType: 'and', filters: [{
+      dimension: 'page', operator: 'equals', expression: 'https://example.com/de/Guide/',
+    }], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date_a: '2026-06-08', end_date_a: '2026-06-14',
+      start_date_b: '2026-06-01', end_date_b: '2026-06-07',
+      dimension: 'brandedClassification', search_type: 'web', data_state: 'final',
+      dimension_filter_groups: filters,
+    };
+    expect(compare.inputSchema.safeParse(args).success).toBe(true);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'brand-compare-access', expires_in: 3600 });
+        if (url.endsWith('/searchAnalytics/query')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          const current = body.startDate === args.start_date_a;
+          return response({ rows: [
+            { keys: ['NON_BRANDED'], clicks: current ? 12 : 7, impressions: current ? 120 : 70, ctr: 0.1, position: 3 },
+            ...(current ? [{ keys: ['BRANDED'], clicks: 4, impressions: 20, ctr: 0.2, position: 2 }] : []),
+          ] });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      await expect(compare.handler({ ...args, search_type: 'discover' })).rejects.toThrow(/brandedClassification.*search surface/i);
+      await expect(compare.handler({ ...args, start_date_b: '2026-02-20' })).rejects.toThrow(/brandedClassification.*2026-02-21/);
+      await expect(compare.handler({ ...args, dimension_filter_groups: [{ groupType: 'and', filters: [{
+        dimension: 'query', operator: 'contains', expression: 'brand',
+      }] }] })).rejects.toThrow(/brandedClassification.*query filter/);
+      expect(requests).toHaveLength(0);
+
+      const result = await compare.handler(args) as { structuredContent: {
+        comparisons: Array<{ key: string; diff: { clicks: number } }>;
+        observed_dimension_overlap: { comparable_count: number; period_a_only_samples: Array<{ key: string }> };
+        preliminary_data_possible: boolean;
+        comparison_note: string;
+      } };
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request).toMatchObject({ dimensions: ['brandedClassification'], type: 'web', dataState: 'final' });
+        expect(request.dimensionFilterGroups).toEqual(filters);
+      }
+      expect(result.structuredContent.comparisons.map(({ key, diff }) => ({ key, clicks: diff.clicks })))
+        .toEqual([{ key: 'NON_BRANDED', clicks: 5 }]);
+      expect(result.structuredContent.observed_dimension_overlap.comparable_count).toBe(1);
+      expect(result.structuredContent.observed_dimension_overlap.period_a_only_samples.map(({ key }) => key)).toEqual(['BRANDED']);
+      expect(result.structuredContent.preliminary_data_possible).toBe(false);
+      expect(result.structuredContent.comparison_note).toMatch(/eligible top-level.*not.*zero/i);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('compares exact search appearance categories and labels overlapping category totals', async () => {
+    await saveUser(workerEnv, 'appearance-compare-user', 'appearance-compare@example.test', 'appearance-compare-refresh');
+    const server = await createGscMcpServer(
+      workerEnv,
+      { google_id: 'appearance-compare-user', email: 'appearance-compare@example.test' },
+      new GoogleAccessTokenLifecycle(workerEnv),
+    );
+    const compare = (server as unknown as {
+      _registeredTools: Record<string, {
+        inputSchema: { safeParse: (value: unknown) => { success: boolean } };
+        handler: (args: Record<string, unknown>) => Promise<unknown>;
+      }>;
+    })._registeredTools['analytics.compare'];
+    const filters = [{ groupType: 'and', filters: [{
+      dimension: 'page', operator: 'equals', expression: 'https://example.com/Guide/',
+    }], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }];
+    const args = {
+      site_url: 'sc-domain:example.com',
+      start_date_a: '2026-06-08', end_date_a: '2026-06-14',
+      start_date_b: '2026-06-01', end_date_b: '2026-06-07',
+      dimension: 'searchAppearance', search_type: 'web', data_state: 'final',
+      dimension_filter_groups: filters,
+    };
+    expect(compare.inputSchema.safeParse(args).success).toBe(true);
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = requestUrl(input);
+        if (url === GOOGLE_TOKEN_URL) return response({ access_token: 'appearance-compare-access', expires_in: 3600 });
+        if (url.endsWith('/searchAnalytics/query')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          requests.push(body);
+          const current = body.startDate === args.start_date_a;
+          return response({ rows: [
+            { keys: ['PRODUCT_SNIPPETS'], clicks: current ? 12 : 7, impressions: current ? 120 : 70, ctr: 0.1, position: 3 },
+            { keys: ['MERCHANT_LISTINGS'], clicks: current ? 6 : 8, impressions: current ? 60 : 80, ctr: 0.1, position: 4 },
+            ...(current ? [{ keys: ['REVIEW_SNIPPET'], clicks: 4, impressions: 20, ctr: 0.2, position: 2 }] : []),
+          ], responseAggregationType: 'byPage' });
+        }
+        throw new Error(`Unexpected outbound request: ${url}`);
+      };
+      for (const search_type of ['discover', 'googleNews', 'webMultimodal']) {
+        await expect(compare.handler({ ...args, search_type })).rejects.toThrow(/searchAppearance.*search surface/i);
+      }
+      expect(requests).toHaveLength(0);
+      const result = await compare.handler(args) as { structuredContent: {
+        comparisons: Array<{ key: string; diff: { clicks: number } }>;
+        observed_dimension_overlap: { comparable_count: number; period_a_only_samples: Array<{ key: string }> };
+        preliminary_data_possible: boolean;
+        comparison_note: string;
+        observed_common_rows_daily_average: { note: string };
+        observed_common_rows_movement: { note: string };
+      } };
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request).toMatchObject({ dimensions: ['searchAppearance'], type: 'web', dataState: 'final' });
+        expect(request.dimensionFilterGroups).toEqual(filters);
+      }
+      const payload = result.structuredContent;
+      expect(payload.comparisons.map(({ key, diff }) => ({ key, clicks: diff.clicks })))
+        .toEqual([{ key: 'PRODUCT_SNIPPETS', clicks: 5 }, { key: 'MERCHANT_LISTINGS', clicks: -2 }]);
+      expect(payload.observed_dimension_overlap.comparable_count).toBe(2);
+      expect(payload.observed_dimension_overlap.period_a_only_samples.map(({ key }) => key)).toEqual(['REVIEW_SNIPPET']);
+      expect(payload.preliminary_data_possible).toBe(false);
+      for (const note of [payload.comparison_note, payload.observed_common_rows_daily_average.note, payload.observed_common_rows_movement.note]) {
+        expect(note).toMatch(/appearance categories can overlap/i);
+        expect(note).toMatch(/not unique traffic/i);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('applies the same Search Analytics segment and list filters to both comparison periods', async () => {
     await saveUser(
       workerEnv,
@@ -9427,6 +10542,7 @@ describe('Worker orchestration', () => {
     })._registeredTools;
     const originalFetch = globalThis.fetch;
     const analyticsRequests: Array<Record<string, unknown>> = [];
+    let disjoint = false;
     const filters = [
       {
         groupType: 'and',
@@ -9458,7 +10574,7 @@ describe('Worker orchestration', () => {
           return response({
             rows: [
               {
-                keys: ['example query'],
+                keys: [disjoint ? String(body.startDate) : 'example query'],
                 clicks: 10,
                 impressions: 100,
                 ctr: 0.1,
@@ -9509,6 +10625,13 @@ describe('Worker orchestration', () => {
             diff: { clicks: number; impressions: number };
             note: string;
           };
+          observed_common_rows_movement: {
+            basis: string;
+            compared_row_count: number;
+            clicks: Record<string, number>;
+            impressions: Record<string, number>;
+            note: string;
+          };
           period_comparability: {
             period_a_days: number;
             period_b_days: number;
@@ -9557,8 +10680,26 @@ describe('Worker orchestration', () => {
         site_url: 'sc-domain:example.com',
         data_state: 'final',
         preliminary_data_possible: false,
+        scope: {
+          site_url: 'sc-domain:example.com',
+          dimension: 'query',
+          search_type: 'image',
+          data_state: 'final',
+          period_a: { start_date: '2026-09-01', end_date: '2026-09-07' },
+          period_b: { start_date: '2026-08-25', end_date: '2026-08-31' },
+          sort_by: 'absolute_click_change',
+          dimension_filter_group_count: 1,
+          filter_expressions_omitted: true,
+        },
       });
+      expect(JSON.stringify(result.structuredContent)).not.toContain('example|brand');
       expect(result.structuredContent.comparisons.map((item) => item.key)).toEqual(['example query']);
+      expect(result.structuredContent.observed_common_rows_movement).toMatchObject({
+        basis: 'raw_period_totals',
+        compared_row_count: 1,
+        clicks: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 1, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+        impressions: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 1, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+      });
       expect(result.structuredContent.observed_dimension_overlap).toMatchObject({
         // Positionless rows are still observed keys, even if absent in the other period.
         period_a_count: 5,
@@ -9624,6 +10765,7 @@ describe('Worker orchestration', () => {
       expect(unequal.structuredContent.observed_dimension_overlap.sample_limit).toBe(5);
       expect(unequal.structuredContent.observed_dimension_overlap.note).toContain('up to 5');
 
+      disjoint = true;
       const overlapping = (await tools['analytics.compare'].handler({
         site_url: 'sc-domain:example.com',
         start_date_a: '2026-09-01', end_date_a: '2026-09-07',
@@ -9637,6 +10779,13 @@ describe('Worker orchestration', () => {
         periods_overlap: true,
       });
       expect(overlapping.structuredContent.period_comparability.note).toContain('overlap');
+      expect(overlapping.structuredContent.comparisons).toEqual([]);
+      expect(overlapping.structuredContent.observed_common_rows_movement).toMatchObject({
+        compared_row_count: 0,
+        clicks: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 0, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+        impressions: { gaining_rows: 0, losing_rows: 0, unchanged_rows: 0, gross_gain: 0, gross_loss: 0, largest_loss: 0 },
+      });
+      expect(overlapping.structuredContent.observed_common_rows_movement.note).toContain('no comparable evidence');
       expect(analyticsRequests).toHaveLength(6);
     } finally {
       globalThis.fetch = originalFetch;
@@ -9682,12 +10831,28 @@ describe('Worker orchestration', () => {
         structuredContent: {
           comparisons: Array<{ key: string }>;
           comparison_note: string;
+          observed_common_rows_movement: {
+            basis: string;
+            compared_row_count: number;
+            clicks: Record<string, number>;
+            impressions: Record<string, number>;
+            note: string;
+          };
           result_page: { next_start_row?: number };
         };
       };
       const defaultOrder = await tools['analytics.compare'].handler(args) as ComparisonResult;
       expect(defaultOrder.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw winner', 'daily winner']);
+      const movement = defaultOrder.structuredContent.observed_common_rows_movement;
+      expect(movement).toMatchObject({
+        basis: 'raw_period_totals',
+        compared_row_count: 2,
+        clicks: { gaining_rows: 1, losing_rows: 1, unchanged_rows: 0, gross_gain: 28, gross_loss: 60, largest_loss: 60 },
+        impressions: { gaining_rows: 1, losing_rows: 1, unchanged_rows: 0, gross_gain: 280, gross_loss: 600, largest_loss: 600 },
+      });
+      expect(movement.note).toContain('unequal');
+      expect(movement.note).toContain('not property-wide');
       const dailyOrder = await tools['analytics.compare'].handler({
         ...args, sort_by: 'absolute_daily_click_change',
       }) as ComparisonResult;
@@ -9695,11 +10860,24 @@ describe('Worker orchestration', () => {
         .toEqual(['daily winner', 'raw winner']);
       expect(dailyOrder.structuredContent.comparison_note)
         .toContain('sort_by=absolute_daily_click_change');
+      expect(dailyOrder.structuredContent.observed_common_rows_movement).toEqual(movement);
       const secondPage = await tools['analytics.compare'].handler({
         ...args, sort_by: 'absolute_daily_click_change', start_row: 1, limit: 1,
       }) as ComparisonResult;
       expect(secondPage.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw winner']);
+      expect(secondPage.structuredContent).toMatchObject({
+        scope: {
+          site_url: args.site_url,
+          dimension: 'query', search_type: 'web', data_state: 'final',
+          period_a: { start_date: args.start_date_a, end_date: args.end_date_a },
+          period_b: { start_date: args.start_date_b, end_date: args.end_date_b },
+          sort_by: 'absolute_daily_click_change',
+          dimension_filter_group_count: 0,
+          filter_expressions_omitted: true,
+        },
+      });
+      expect(secondPage.structuredContent.observed_common_rows_movement).toEqual(movement);
       expect(requests).toHaveLength(6);
       expect(requests.map((request) => request.startRow ?? 0)).toEqual([0, 0, 0, 0, 0, 0]);
     } finally {
@@ -9751,6 +10929,10 @@ describe('Worker orchestration', () => {
       type Result = { structuredContent: {
         comparisons: Array<{ key: string; diff: { clicks_percentage: number | null } }>;
         comparison_note: string;
+        observed_common_rows_movement: {
+          compared_row_count: number;
+          clicks: Record<string, number>;
+        };
         min_baseline_clicks: number;
         min_absolute_click_change: number;
         result_page: { next_start_row?: number };
@@ -9758,6 +10940,10 @@ describe('Worker orchestration', () => {
       const sorted = await tools['analytics.compare'].handler({ ...args, limit: 10 }) as Result;
       expect(sorted.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['relative leader', 'loss leader', 'raw leader', 'fine winner', 'fine loser']);
+      expect(sorted.structuredContent.observed_common_rows_movement).toMatchObject({
+        compared_row_count: 7,
+        clicks: { gaining_rows: 5, losing_rows: 1, unchanged_rows: 1, gross_gain: 162, gross_loss: 4, largest_loss: 4 },
+      });
       expect(sorted.structuredContent.comparisons[0].diff.clicks_percentage).toBe(200);
       expect(sorted.structuredContent.comparisons[3].diff.clicks_percentage)
         .toBe(sorted.structuredContent.comparisons[4].diff.clicks_percentage);
@@ -9773,6 +10959,8 @@ describe('Worker orchestration', () => {
       expect(floor.structuredContent.min_absolute_click_change).toBe(2);
       expect(floor.structuredContent.comparisons.map((row) => row.key))
         .toEqual(['raw leader']);
+      expect(floor.structuredContent.observed_common_rows_movement)
+        .toEqual(sorted.structuredContent.observed_common_rows_movement);
       expect(floor.structuredContent.comparison_note).toContain('min_baseline_clicks=20');
       expect(floor.structuredContent.comparison_note).toContain('min_absolute_click_change=2');
       expect(requests).toHaveLength(6);
@@ -10913,6 +12101,54 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('returns opt-in page movement through the read-only weekly digest tool', async () => {
+    const take = vi.fn(async (_bucket: string, _policy: { category: string }, _units: number) => ({ allowed: true }));
+    const server = await createGscMcpServer(
+      { GSC_ACCESS_MODE: 'readonly', TOOL_RATE_LIMITER: { idFromName: (name: string) => name, get: () => ({ take }) } } as unknown as Env,
+      { google_id: 'digest-page-movers-user', email: 'digest-page-movers@example.test' },
+      { getAccessToken: async () => 'test-token' } as unknown as GoogleAccessTokenLifecycle,
+    );
+    const handler = (server as unknown as {
+      _registeredTools: Record<string, {
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: { markdown: string; page_movement_evidence?: unknown } }>;
+      }>;
+    })._registeredTools['reports.weekly_digest'].handler;
+    const originalFetch = globalThis.fetch;
+    const requests: Array<Record<string, unknown>> = [];
+    try {
+      globalThis.fetch = async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { startDate: string; dimensions: string[] };
+        requests.push(body);
+        const page = body.dimensions[0] === 'page';
+        const clicks = body.startDate === '2026-09-11' ? 3 : 15;
+        return response({ rows: [{ keys: page ? ['https://example.com/de/pricing/'] : body.dimensions.length ? ['Technical SEO'] : [], clicks, impressions: 100, ctr: clicks / 100, position: 8 }] });
+      };
+      const result = await handler({ site_url: 'sc-domain:example.com', end_date: '2026-09-17', page_contains: '/de/', query: 'Technical SEO', countries: ['DEU', 'AUT'], include_page_movers: true });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent?.markdown).toContain('## Observed landing-page movement');
+      expect(result.structuredContent?.markdown).toContain('15 -> 3 (-12 clicks)');
+      expect(result.structuredContent?.page_movement_evidence).toEqual({
+        current_identified_page_count: 1,
+        previous_identified_page_count: 1,
+        matched_page_count: 1,
+        selected_movers: [{ page: 'https://example.com/de/pricing/', previous_clicks: 15, current_clicks: 3, clicks_delta: -12, previous_impressions: 100, current_impressions: 100, impressions_delta: 0 }],
+        current_only: { count: 0, examples: [] },
+        previous_only: { count: 0, examples: [] },
+      });
+      expect(requests).toHaveLength(6);
+      expect(requests.filter((request) => (request.dimensions as string[])[0] === 'page')).toHaveLength(2);
+      for (const request of requests) {
+        expect(request.dimensionFilterGroups).toEqual([{ groupType: 'and', filters: [
+          { dimension: 'page', operator: 'contains', expression: '/de/' },
+          { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+        ], filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }] }]);
+      }
+      expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([['weekly-digest', 1], ['search-analytics', 6]]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('rejects an oversized weekly digest without returning partial Markdown', async () => {
     const take = vi.fn(async () => ({ allowed: true }));
     const server = await createGscMcpServer(
@@ -10962,25 +12198,45 @@ describe('Worker orchestration', () => {
     );
     const handler = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }>; structuredContent?: Record<string, unknown> }>;
       }>;
     })._registeredTools['reports.weekly_digest'].handler;
     const exactQuery = 'Technical SEO';
     const pageUrl = 'https://example.com/de/pricing/';
     const requests: Array<Record<string, unknown>> = [];
     const originalFetch = globalThis.fetch;
+    let responseMode: 'normal' | 'incomplete' | 'missing' | 'missing_current' | 'missing_previous' | 'zero' = 'normal';
     try {
       globalThis.fetch = async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as { dimensions: string[] };
+        const body = JSON.parse(String(init?.body)) as { dimensions: string[]; endDate: string };
         requests.push(body);
         const keys = body.dimensions[0] === 'query' ? [exactQuery] : body.dimensions[0] === 'page' ? [pageUrl] : [];
-        return response({ rows: [{ keys, clicks: 1, impressions: 100, ctr: 0.01, position: 8 }] });
+        const previous = body.endDate === '2026-09-10';
+        const missingAggregate = !body.dimensions.length && (responseMode === 'missing'
+          || (responseMode === 'missing_current' && !previous) || (responseMode === 'missing_previous' && previous));
+        const metric = responseMode === 'zero' && previous
+          ? { clicks: 0, impressions: 0, ctr: 0, position: 0 }
+          : previous ? { clicks: 2, impressions: 200, ctr: 0.01, position: 10 }
+            : { clicks: 4, impressions: 100, ctr: 0.04, position: 8 };
+        return response({
+          rows: missingAggregate ? [] : [{ keys, ...metric }],
+          ...(responseMode === 'incomplete' && !body.dimensions.length ? { metadata: { firstIncompleteDate: '2026-09-10' } } : {}),
+        });
       };
       const args = {
         site_url: 'sc-domain:example.com', query: exactQuery, page_url: pageUrl,
         search_type: 'image', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
       };
-      for (const [endDate, count] of [['2026-09-17', 5], [getSearchConsoleCalendarDate(), 3]] as const) {
+      for (const [endDate, count, mode, comparisonStatus] of [
+        ['2026-09-17', 5, 'normal', 'finalized_comparison'],
+        [getSearchConsoleCalendarDate(), 3, 'normal', 'preliminary_snapshot'],
+        ['2026-09-17', 5, 'incomplete', 'finality_unverified'],
+        ['2026-09-17', 5, 'missing', 'missing_aggregate'],
+        ['2026-09-17', 5, 'missing_current', 'missing_aggregate'],
+        ['2026-09-17', 5, 'missing_previous', 'missing_aggregate'],
+        ['2026-09-17', 5, 'zero', 'finalized_comparison'],
+      ] as const) {
+        responseMode = mode;
         requests.length = 0;
         const result = await handler({ ...args, end_date: endDate });
         expect(result.isError).not.toBe(true);
@@ -10999,13 +12255,36 @@ describe('Worker orchestration', () => {
         }
         expect(result.content[0]?.text).toContain('**Exact query filter:** Technical SEO');
         expect(result.content[0]?.text).toContain('case-sensitive');
+        const current = requests.find((request) => request.endDate === endDate)!;
+        const previous = requests.find((request) => request.endDate !== endDate);
+        expect(result.structuredContent?.scope).toEqual({
+          site_url: args.site_url,
+          search_type: args.search_type,
+          data_state: count === 3 ? 'all' : 'final',
+          current_period: { start_date: current.startDate, end_date: current.endDate },
+          previous_period: previous ? { start_date: previous.startDate, end_date: previous.endDate } : null,
+          dimension_filter_groups: current.dimensionFilterGroups,
+          comparison_status: comparisonStatus,
+        });
+        expect(result.structuredContent?.markdown).toBe(result.content[0]?.text);
+        expect(result.structuredContent?.page_movement_evidence).toBeNull();
+        expect(result.structuredContent?.aggregate_evidence).toEqual({
+          current: mode === 'missing' || mode === 'missing_current' ? null : { clicks: 4, impressions: 100, ctr: 0.04, position: 8 },
+          previous: count === 3 || mode === 'incomplete' || mode === 'missing' || mode === 'missing_previous' ? null
+            : mode === 'zero' ? { clicks: 0, impressions: 0, ctr: null, position: null }
+              : { clicks: 2, impressions: 200, ctr: 0.01, position: 10 },
+          change: comparisonStatus === 'finalized_comparison'
+            ? mode === 'zero' ? { clicks_delta: 4, impressions_delta: 100, ctr_percentage_point_delta: null, position_delta: null }
+              : { clicks_delta: 2, impressions_delta: -100, ctr_percentage_point_delta: 3, position_delta: -2 }
+            : null,
+        });
       }
     } finally {
       globalThis.fetch = originalFetch;
     }
   });
 
-  it('reserves five shared Search Analytics units before running a weekly digest', async () => {
+  it.each([false, true])('reserves the exact finalized weekly digest budget (include_page_movers=%s)', async (includePageMovers) => {
     const take = vi.fn(async (_bucket: string, policy: { category: string }, _units: number) => ({
       allowed: policy.category !== 'search-analytics',
       retry_after_ms: 20_000,
@@ -11024,19 +12303,20 @@ describe('Worker orchestration', () => {
     );
     const tools = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, string>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
       }>;
     })._registeredTools;
 
     const result = await tools['reports.weekly_digest'].handler({
       site_url: 'sc-domain:example.com',
       end_date: '2026-09-17',
+      include_page_movers: includePageMovers,
     });
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain('Rate limit reached for reports.weekly_digest');
     expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([
       ['weekly-digest', 1],
-      ['search-analytics', 5],
+      ['search-analytics', includePageMovers ? 6 : 5],
     ]);
     expect(getAccessToken).not.toHaveBeenCalled();
   });
@@ -11059,13 +12339,14 @@ describe('Worker orchestration', () => {
     );
     const handler = (server as unknown as {
       _registeredTools: Record<string, {
-        handler: (args: Record<string, string>) => Promise<{ isError?: boolean }>;
+        handler: (args: Record<string, unknown>) => Promise<{ isError?: boolean }>;
       }>;
     })._registeredTools['reports.weekly_digest'].handler;
 
     const result = await handler({
       site_url: 'sc-domain:example.com',
       end_date: getSearchConsoleCalendarDate(),
+      include_page_movers: true,
     });
     expect(result.isError).toBe(true);
     expect(take.mock.calls.map(([, policy, units]) => [policy.category, units])).toEqual([
@@ -11177,9 +12458,9 @@ describe('Worker orchestration', () => {
         throw new Error(`Unexpected outbound request: ${url}`);
       };
 
-      await tools['reports.weekly_digest'].handler({
+      const defaultDigest = await tools['reports.weekly_digest'].handler({
         site_url: 'https://example.com/',
-      });
+      }) as { structuredContent?: Record<string, unknown> };
 
       expect(analyticsRequests).toHaveLength(5);
       expect(analyticsRequests.map((request) => request.startDate)).toEqual([
@@ -11198,6 +12479,12 @@ describe('Worker orchestration', () => {
       ]);
       expect(analyticsRequests.every((request) => request.type === undefined)).toBe(true);
       expect(analyticsRequests.every((request) => request.dimensionFilterGroups === undefined)).toBe(true);
+      expect(defaultDigest.structuredContent?.scope).toEqual({
+        site_url: 'https://example.com/', search_type: 'web', data_state: 'final',
+        current_period: { start_date: '2026-09-10', end_date: '2026-09-16' },
+        previous_period: { start_date: '2026-09-03', end_date: '2026-09-09' },
+        dimension_filter_groups: [], comparison_status: 'missing_aggregate',
+      });
 
       analyticsRequests.length = 0;
       const imageDigest = await tools['reports.weekly_digest'].handler({
@@ -11207,7 +12494,7 @@ describe('Worker orchestration', () => {
         device: 'mobile',
         query_contains: 'technical seo',
         country: 'deu',
-      }) as { content: Array<{ text: string }> };
+      }) as { content: Array<{ text: string }>; structuredContent?: { scope?: { dimension_filter_groups: unknown } } };
       expect(analyticsRequests).toHaveLength(5);
       expect(analyticsRequests.every((request) => request.type === 'image')).toBe(true);
       expect(analyticsRequests.every((request) => JSON.stringify(request.dimensionFilterGroups) === JSON.stringify([{
@@ -11225,6 +12512,7 @@ describe('Worker orchestration', () => {
       expect(imageDigest.content[0]?.text).toContain('**Query topic filter:** technical seo');
       expect(imageDigest.content[0]?.text).toContain('**Country filter:** DEU');
       expect(imageDigest.content[0]?.text).toContain('not property-wide totals');
+      expect(imageDigest.structuredContent?.scope?.dimension_filter_groups).toEqual(analyticsRequests[0].dimensionFilterGroups);
     } finally {
       globalThis.fetch = originalFetch;
       vi.useRealTimers();

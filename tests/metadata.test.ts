@@ -4,6 +4,10 @@ import { test } from 'node:test';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WRITE_TOOL_NAMES } from '../src/access-mode';
+import { createQuickWinsInputSchema } from '../src/quick-wins-schema';
+import { assertSearchAnalyticsQueryCompatible } from '../src/google';
+import { planIncidentTimeline } from '../src/incident-timeline';
+import { assertShiftWindows, shiftRequestBudget } from '../src/query-page-shift';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, '..');
@@ -41,6 +45,26 @@ const windsurfSource = readFileSync(resolve(projectRoot, 'docs/windsurf.md'), 'u
 const visibilityIncidentSource = readFileSync(resolve(projectRoot, 'docs/visibility-incident-investigation.md'), 'utf8');
 const agencyWorkflowSource = readFileSync(resolve(projectRoot, 'docs/agency-weekly-report-example.md'), 'utf8');
 const ciWorkflowSource = readFileSync(resolve(projectRoot, '.github/workflows/ci.yml'), 'utf8');
+
+test('npm package includes the workflow and setup guides linked from its documentation', () => {
+  const paths = new Set<string>(packageJson.files);
+  for (const source of [readmeSource, setupSource]) {
+    for (const match of source.matchAll(/\]\((docs\/[^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+      assert.ok(paths.has(match[1]), `npm package must include linked guide: ${match[1]}`);
+    }
+  }
+  for (const path of [
+    'docs/agency-weekly-reporting.md',
+    'docs/agency-weekly-report-example.md',
+    'docs/visibility-incident-investigation.md',
+    'docs/indexing-triage-workflow.md',
+    'docs/windsurf.md',
+  ]) {
+    assert.ok(paths.has(path), `npm package must include ${path}`);
+    assert.ok(readFileSync(resolve(projectRoot, path), 'utf8').trim(), `${path} must exist and be nonempty`);
+  }
+});
+
 const cursorSkills = [
   {
     path: 'skills/gsc-weekly-review/SKILL.md',
@@ -48,13 +72,19 @@ const cursorSkills = [
     requiredTerms: [
       'reports.weekly_digest', 'analytics.compare', 'average position',
       'search_type', 'page_contains', 'query_contains', 'device', 'country',
-      'ISO 3166-1 alpha-3', 'same scope',
+      'ISO 3166-1 alpha-3', 'same scope', 'page_url', 'exact case-sensitive text',
+      'filterLists', 'preliminary_data_possible', 'Current-week snapshot (finality unverified)',
+      'stop before optional follow-up reads', 'do not email, publish or call Search Console write tools',
     ],
   },
   {
     path: 'skills/gsc-indexing-triage/SKILL.md',
     name: 'gsc-indexing-triage',
-    requiredTerms: ['urls.inspect', 'urls.inspect_many', 'indexing.request', 'not a live URL test'],
+    requiredTerms: ['urls.inspect', 'indexing.request', 'not a live URL test',
+      'not_indexed_coverage_groups', '1-based positions', 'unavailable_positions',
+      'omitted_positions', 'health_summary', 'Do not split or repeat a refused batch',
+      'gsc-url-index-visibility-review', 'analytics.query', 'preliminary_data_possible',
+      'response_aggregation_type', 'byPage', 'inspection_url', 'stop before optional follow-up reads'],
   },
   {
     path: 'skills/gsc-search-opportunities/SKILL.md',
@@ -62,6 +92,28 @@ const cursorSkills = [
     requiredTerms: [
       'insights.quick_wins', 'insights.cannibalization', 'not guaranteed exhaustive',
       'page_contains', 'query_contains', 'country', 'before pagination', 'not a page language',
+      'page_url', 'exact case-sensitive text', 'filterLists', 'preliminary_data_possible',
+      'stop before optional follow-up reads', 'Do not turn a missing row into zero traffic',
+    ],
+  },
+  {
+    path: 'skills/gsc-visibility-incident/SKILL.md',
+    name: 'gsc-visibility-incident',
+    requiredTerms: [
+      'diagnostics.incident_timeline', 'diagnostics.query_page_shift', 'analytics.compare',
+      'all_days_reported_and_final', 'comparison.status', 'complete_observed', 'property_control',
+      'Missing dates are unknown, not zero', 'at most one comparison', 'filterLists',
+      'Never remove a filter', 'Never call Search Console write tools', 'not a page language',
+    ],
+  },
+  {
+    path: 'skills/gsc-property-readiness/SKILL.md',
+    name: 'gsc-property-readiness',
+    requiredTerms: [
+      'server.capabilities', 'sites.get', 'sites.list', 'auth_status_basis',
+      'provider_auth_live_verified', 'verification_state', 'mcp_site_url_accepted',
+      'siteUnverifiedUser', 'at most three pages', 'next_start_row',
+      'Never call Search Console write tools', 'Do not silently select a property',
     ],
   },
 ] as const;
@@ -89,7 +141,7 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
 
   assert.match(
     readmeSource,
-    /Cursor plugin[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities/i,
+    /Cursor plugin[\s\S]*five bundled Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident[\s\S]*gsc-property-readiness/i,
     'README must make the bundled Cursor workflow skills discoverable',
   );
   assert.match(
@@ -98,18 +150,274 @@ test('Cursor plugin bundles valid evidence-safe workflow skills', () => {
     'README must not imply that the MCP deeplink installs the full Cursor plugin skills',
   );
 });
-test('indexing triage skill routes to existing guided workflows and preserves diagnostic boundaries', () => {
+test('property readiness skill provides exact-property and bounded-discovery routes', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-property-readiness/SKILL.md'), 'utf8');
+  const examples = [...source.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((match) => JSON.parse(match[1]));
+  assert.deepEqual(examples, [
+    { site_url: 'https://example.com/de/' },
+    { start_row: 0, limit: 100 },
+  ]);
+  assert.ok(indexSource.includes("'gsc-property-readiness-review'"));
+  assert.match(source, /Do not call `sites.list` when the exact identifier is known/);
+  assert.match(source, /not proof of live Google access/);
+  assert.match(source, /stop before any analysis/);
+  assert.match(source, /Do not request or display OAuth tokens/);
+  assert.match(source, /--check-config/);
+});
+test('indexing triage skill routes to registered read-only guided workflows', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
   for (const prompt of ['gsc-index-status-triage', 'gsc-index-batch-review',
     'gsc-url-index-visibility-review', 'gsc-sitemap-health-review']) {
     assert.ok(source.includes(`\`${prompt}\``), `indexing skill omits ${prompt}`);
     assert.ok(indexSource.includes(`'${prompt}'`), `indexing skill references missing prompt ${prompt}`);
   }
-  for (const guardrail of ['2-10 unique', '20 URL inspections/user/day',
-    'does not expose a remaining inspection-budget counter', 'never `not_indexed`',
-    'successful inspections only', 'response_aggregation_type: byPage',
-    'Do not use any mutation tool as part of diagnosis', 'one row per requested URL']) {
-    assert.ok(source.includes(guardrail), `indexing skill lost guardrail: ${guardrail}`);
+  for (const boundary of ['not proof of live Google access', 'inspection_result_omitted',
+    'never `not_indexed`', 'separately authorized write', 'one ordered result per requested URL']) {
+    assert.ok(source.includes(boundary), `indexing skill omits ${boundary}`);
+  }
+});
+test('indexing triage skill cross-checks exact-page visibility with matched finalized evidence', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'indexing triage must include a copyable direct Analytics request');
+  const args = JSON.parse(example[1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14',
+    search_type: 'web', data_state: 'final', aggregation_type: 'auto',
+    dimensions: [], row_limit: 1, start_row: 0,
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' },
+        { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+      ],
+      filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }],
+    }],
+  });
+  assert.match(source, /for the earlier window change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`/);
+  assert.deepEqual(assertShiftWindows({
+    earlier: { start: '2026-10-01', end: '2026-10-07' },
+    later: { start: args.start_date, end: args.end_date },
+  }), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.ok(indexSource.includes("'gsc-url-index-visibility-review'"));
+  assert.match(source, /both finalized aggregate rows exist and `response_aggregation_type` is `byPage` in both responses/);
+  assert.match(source, /Missing aggregate rows are unknown, not measured zero/);
+  assert.match(source, /Do not inspect automatically if the analytics evidence is provisional/);
+  assert.match(source, /URL Inspection cannot inherit query, country, device or search-surface scope/);
+  assert.match(source, /call `urls.inspect` once with the same `site_url` and `inspection_url` equal to the exact page URL/);
+});
+
+test('indexing triage skill exposes bounded direct Search-visible page discovery', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  const section = source.split('## Discover Search-visible pages')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a Search-visible page workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'skill must provide copyable discovery arguments');
+  assert.deepEqual(JSON.parse(example[1]), {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14',
+    search_type: 'web', page_contains: '/de/', query: 'Technical SEO',
+    countries: ['DEU', 'AUT'], device: 'mobile',
+    row_limit: 100, start_row: 0,
+  });
+  assert.ok(indexSource.includes("'gsc-search-visible-pages-review'"));
+  assert.ok(indexSource.includes("'indexing.list_pages'"));
+  for (const safeguard of [
+    'sites.get', 'preliminary_data_possible', 'next_page_arguments',
+    'result_page.next_start_row', 'resolved start_date and end_date',
+    'separately authorized', 'not index coverage', 'not measured zero',
+    'urls.inspect', 'Never call Search Console write tools',
+  ]) {
+    assert.ok(section.includes(safeguard), `discovery skill lost safeguard: ${safeguard}`);
+  }
+});
+
+test('weekly review skill maps exact and plural digest scope into the analytics filter contract', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'weekly review must include a copyable filter example');
+  assert.deepEqual(JSON.parse(example[1]), [{
+    groupType: 'and',
+    filters: [
+      { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' },
+      { dimension: 'query', operator: 'equals', expression: 'Technical SEO' },
+    ],
+    filterLists: [
+      { dimension: 'country', expressions: ['DEU', 'AUT'] },
+      { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+    ],
+  }]);
+  assert.match(source, /Withhold week-over-week comparisons, mover conclusions and SEO action recommendations, and stop before optional follow-up reads/);
+  assert.match(source, /For an exact query, use `analytics.query` with the original query equality and all other filters/);
+  assert.match(source, /If the finalized digest answers the question, report it directly/);
+});
+test('weekly review skill exposes a matched native-brand comparison without broadening the scope', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-weekly-review/SKILL.md'), 'utf8');
+  const section = source.split('## Native branded versus non-branded weekly review')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a native brand workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'direct-tool clients need copyable comparison arguments');
+  const args = JSON.parse(example[1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date_a: '2026-10-08', end_date_a: '2026-10-14',
+    start_date_b: '2026-10-01', end_date_b: '2026-10-07',
+    dimension: 'brandedClassification', search_type: 'web', data_state: 'final',
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [{ dimension: 'page', operator: 'equals', expression: 'https://example.com/de/pricing/' }],
+      filterLists: [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ],
+    }],
+  });
+  for (const [startDate, endDate] of [[args.start_date_a, args.end_date_a], [args.start_date_b, args.end_date_b]]) {
+    assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({
+      startDate, endDate, type: args.search_type, dataState: args.data_state,
+      dimensions: [args.dimension], rowLimit: 10, startRow: 0,
+      dimensionFilterGroups: args.dimension_filter_groups,
+    }));
+  }
+  assert.match(section, /gsc-brand-traffic-review/);
+  assert.match(section, /Do not run the general digest as well/);
+  assert.match(section, /eligible top-level property with sufficient traffic/);
+  assert.match(section, /Never add a query filter or substitute a query regex/);
+  assert.match(section, /`preliminary_data_possible`[\s\S]*withhold movement and recommendations, and stop further reads/);
+  assert.match(section, /`observed_dimension_overlap`[\s\S]*never as measured zero traffic/);
+  assert.match(section, /without automatic extra reads or write operations/);
+});
+
+test('search opportunity skill provides a schema-valid exact-query multi-segment workflow', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'opportunity skill must include a copyable tool example');
+  const args = createQuickWinsInputSchema().parse(JSON.parse(example[1]));
+  assert.equal(args.query, 'Technical SEO');
+  assert.equal(args.query_contains, undefined);
+  assert.equal(args.page_contains, '/de/');
+  assert.deepEqual(args.countries, ['DEU', 'AUT']);
+  assert.deepEqual(args.devices, ['mobile', 'desktop']);
+  assert.equal(args.data_state, 'final');
+  assert.equal(args.search_type, 'web');
+  assert.match(source, /withhold candidate prioritization and action recommendations, and stop before optional follow-up reads/);
+  assert.match(source, /omit the tool-only `data_state` and `limit`; MCP prompt list arguments are strings/);
+  assert.match(source, /same exact query, section, dates, search surface and lists/);
+  assert.match(source, /Do not call Search Console write tools/);
+  for (const prompt of ['gsc-quick-win-review', 'gsc-query-overlap-review', 'gsc-content-decay-review']) {
+    assert.ok(indexSource.includes(`'${prompt}'`), `Missing prompt: ${prompt}`);
+    assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
+  }
+});
+test('search opportunity skill exposes exact landing-page overlap without discarding competing pages', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const section = source.split('### Exact landing-page overlap review')[1]?.split('\n### ')[0];
+  assert.ok(section, 'skill must expose the existing exact-page overlap workflow');
+  const example = section.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'direct-tool clients need copyable overlap arguments');
+  assert.deepEqual(JSON.parse(example[1]), {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-01', end_date: '2026-10-07', search_type: 'web',
+    data_state: 'final', focus_page_url: 'https://example.com/de/Guide/',
+    countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'], limit: 5,
+  });
+  assert.match(section, /local candidate selector, not a Google-side page filter/);
+  assert.match(section, /same impression and observed-share thresholds/);
+  assert.match(section, /check `preliminary_data_possible` before prioritizing/i);
+  assert.match(section, /no candidate is not proof of no overlap/i);
+  assert.match(section, /`pages_truncated`/);
+  assert.match(section, /`insights\.query_pages`[\s\S]*omit `focus_page_url`[\s\S]*retain competing URLs/);
+  assert.match(source, /Use `focus_page_url` instead of `page_contains` for one exact qualifying landing page/);
+});
+
+test('search opportunity skill exposes bounded, matched Search appearance discovery and drilldown', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-search-opportunities/SKILL.md'), 'utf8');
+  const section = source.split('### Search appearance and rich-result visibility')[1]?.split('\n## ')[0];
+  assert.ok(section, 'direct-tool clients need a Search appearance workflow');
+  const examples = [...section.matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)];
+  assert.equal(examples.length, 2, 'direct-tool clients need native and compatibility arguments');
+  const native = JSON.parse(examples[0][1]);
+  const args = JSON.parse(examples[1][1]);
+  assert.deepEqual(args, {
+    site_url: 'sc-domain:example.com',
+    start_date: '2026-10-08', end_date: '2026-10-14', search_type: 'web',
+    data_state: 'final', dimensions: ['searchAppearance'], aggregation_type: 'auto',
+    row_limit: 100, start_row: 0,
+    dimension_filter_groups: [{
+      groupType: 'and',
+      filters: [
+        { dimension: 'page', operator: 'equals', expression: 'https://example.com/de/Guide/' },
+        { dimension: 'query', operator: 'contains', expression: 'technical SEO' },
+      ],
+      filterLists: [
+        { dimension: 'country', expressions: ['DEU', 'AUT'] },
+        { dimension: 'device', expressions: ['MOBILE', 'DESKTOP'] },
+      ],
+    }],
+  });
+  assert.deepEqual(native, {
+    site_url: args.site_url,
+    start_date_a: args.start_date, end_date_a: args.end_date,
+    start_date_b: '2026-10-01', end_date_b: '2026-10-07',
+    search_type: args.search_type, data_state: args.data_state,
+    dimension: 'searchAppearance', sort_by: 'absolute_impression_change',
+    observed_only_sample_limit: 3, limit: 100, start_row: 0,
+    dimension_filter_groups: args.dimension_filter_groups,
+  });
+  const request = {
+    startDate: args.start_date, endDate: args.end_date, type: args.search_type,
+    dataState: args.data_state, dimensions: args.dimensions, aggregationType: args.aggregation_type,
+    rowLimit: args.row_limit, startRow: args.start_row, dimensionFilterGroups: args.dimension_filter_groups,
+  };
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible(request));
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({ ...request, startDate: '2026-10-01', endDate: '2026-10-07' }));
+  assert.doesNotThrow(() => assertSearchAnalyticsQueryCompatible({
+    ...request, dimensions: ['query'], dimensionFilterGroups: [{
+      ...request.dimensionFilterGroups[0], filters: [
+        ...request.dimensionFilterGroups[0].filters,
+        { dimension: 'searchAppearance', operator: 'equals', expression: 'observed-type' },
+      ],
+    }],
+  }));
+  assert.match(section, /gsc-search-appearance-review/);
+  assert.match(section, /Call `analytics.compare` once/);
+  assert.match(section, /`preliminary_data_possible` before drawing conclusions[\s\S]*stop before optional reads/);
+  assert.match(section, /`comparisons`[\s\S]*`observed_dimension_overlap.period_a_only_samples`[\s\S]*`period_b_only_samples`[\s\S]*`result_page`/);
+  assert.match(section, /unavailable before any Analytics read[\s\S]*Never execute both paths, or fall back after an error, incomplete response, or quota denial/);
+  assert.match(section, /change only `start_date` to `2026-10-01` and `end_date` to `2026-10-07`/);
+  assert.match(section, /`preliminary_data_possible` after each read[\s\S]*stop before further reads or movement conclusions/);
+  assert.match(section, /conflicting concrete `response_aggregation_type` values, do not compare/);
+  assert.match(section, /missing counterparts as zero, gains or losses/);
+  assert.match(section, /never sum them into property totals/);
+  assert.match(section, /at most one additional `analytics.query`[\s\S]*Keep all original filters/);
+  assert.match(section, /Skip this drilldown if the original scope already selects both an exact page and exact query/);
+  assert.match(section, /no further reads or write operations are authorized/);
+});
+
+test('bundled visibility incident skill provides a scoped, quota-bounded timeline example', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-visibility-incident/SKILL.md'), 'utf8');
+  const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
+  assert.ok(example, 'incident skill must include a copyable direct tool example');
+  const args = JSON.parse(example[1]);
+  const plan = planIncidentTimeline(args);
+  assert.equal(args.data_state, 'final');
+  assert.equal(plan.window_selection, 'explicit');
+  assert.deepEqual(assertShiftWindows({
+    earlier: { start: plan.baseline.start_date, end: plan.baseline.end_date },
+    later: { start: plan.incident.start_date, end: plan.incident.end_date },
+  }), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.equal(plan.search_analytics_request_budget, 2);
+  assert.ok(plan.control_query);
+  assert.equal(plan.aggregate_query, undefined);
+  assert.deepEqual(plan.daily_query.dimensionFilterGroups, [{
+    groupType: 'and',
+    filters: [{ dimension: 'page', operator: 'contains', expression: '/de/' }],
+    filterLists: [{ dimension: 'country', expressions: ['DEU', 'AUT'] }],
+  }]);
+  for (const prompt of ['gsc-visibility-incident-review', 'gsc-daily-onset-review']) {
+    assert.ok(indexSource.includes(`'${prompt}'`), `Missing prompt: ${prompt}`);
+    assert.ok(source.includes(prompt), `Skill must expose ${prompt}`);
   }
 });
 
@@ -132,6 +440,46 @@ test('visibility incident playbook links supported prompts and preserves read-on
     assert.ok(visibilityIncidentSource.includes(guardrail), `incident playbook lost guardrail: ${guardrail}`);
   }
 });
+test('incident playbook examples retain exact reporting scope, windows and bounded request budgets', () => {
+  const examples = [...visibilityIncidentSource.matchAll(/```json\s*([\s\S]*?)```/g)];
+  assert.equal(examples.length, 2);
+  const timeline = JSON.parse(examples[0][1]);
+  const shift = JSON.parse(examples[1][1]);
+  for (const tool of ['diagnostics.incident_timeline', 'diagnostics.query_page_shift']) {
+    assert.ok(visibilityIncidentSource.includes(`\`${tool}\``));
+    assert.ok(indexSource.includes(`'${tool}'`));
+  }
+  const plan = planIncidentTimeline(timeline);
+  assert.equal(plan.window_selection, 'explicit');
+  assert.equal(plan.search_analytics_request_budget, 2);
+  assert.ok(plan.control_query);
+  assert.equal(plan.aggregate_query, undefined);
+  assert.equal(shift.site_url, timeline.site_url);
+  assert.equal(shift.search_type, timeline.search_type);
+  assert.equal(shift.data_state, 'final');
+  assert.equal(timeline.data_state, shift.data_state);
+  const windows = {
+    earlier: { start: shift.earlier_start, end: shift.earlier_end },
+    later: { start: shift.later_start, end: shift.later_end },
+  };
+  assert.deepEqual(plan.baseline, { start_date: windows.earlier.start, end_date: windows.earlier.end });
+  assert.deepEqual(plan.incident, { start_date: windows.later.start, end_date: windows.later.end });
+  assert.deepEqual(assertShiftWindows(windows), { earlierDays: 7, laterDays: 7, equal: true });
+  assert.deepEqual(plan.daily_query.dimensionFilterGroups, [{
+    groupType: 'and',
+    filters: [
+      { dimension: 'page', operator: 'contains', expression: shift.page_contains },
+      { dimension: 'device', operator: 'equals', expression: shift.device.toUpperCase() },
+    ],
+    filterLists: [{ dimension: 'country', expressions: shift.countries }],
+  }]);
+  assert.equal(shiftRequestBudget(shift.include_query_page, shift.source_pages), 4);
+  for (const safeguard of ['all_days_reported_and_final', 'partial_observed', 'insufficient_observations',
+    'preliminary_data_possible', 'Never sum query, page and query-page samples', 'Never drop a filter']) {
+    assert.ok(visibilityIncidentSource.includes(safeguard), `incident playbook lost safeguard: ${safeguard}`);
+  }
+});
+
 test('agency reporting walkthrough uses existing read-only tools and keeps client data in review', () => {
   assert.match(readmeSource, /\[Copy a read-only weekly client-brief workflow\]\(docs\/agency-weekly-report-example\.md\)/);
   for (const toolName of ['server.capabilities', 'sites.list', 'reports.weekly_digest', 'analytics.query']) {
@@ -172,7 +520,7 @@ test('Gemini CLI extension bundles the verified MCP endpoint and workflow skills
   );
   assert.match(
     readmeSource,
-    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities/i,
+    /gemini extensions install https:\/\/github\.com\/AKzar1el\/mcp-gsc[\s\S]*Gemini CLI extension[\s\S]*same five Agent Skills[\s\S]*gsc-weekly-review[\s\S]*gsc-indexing-triage[\s\S]*gsc-search-opportunities[\s\S]*gsc-visibility-incident[\s\S]*gsc-property-readiness/i,
     'README must document Gemini extension installation plus bundled workflow skills',
   );
   assert.match(
@@ -196,7 +544,7 @@ test('GitHub Copilot plugin bundles the existing MCP config and workflow skills'
   );
   assert.match(
     readmeSource,
-    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same three Agent Skills[\s\S]*local loopback MCP configuration/i,
+    /copilot plugin marketplace add AKzar1el\/mcp-gsc[\s\S]*copilot plugin install mcp-gsc@digestseo[\s\S]*direct repository install[\s\S]*copilot plugin install AKzar1el\/mcp-gsc[\s\S]*same five Agent Skills[\s\S]*local loopback MCP configuration/i,
     'README must document marketplace and direct Copilot install paths plus bundled components',
   );
   assert.match(
@@ -925,9 +1273,15 @@ test('URL Inspection metadata preserves indexed-version-only semantics', () => {
 
   assert.equal(
     (indexSource.match(/language_code: URL_INSPECTION_LANGUAGE_CODE_SCHEMA/g) ?? []).length,
-    2,
-    'urls.inspect and urls.inspect_many must share the provider-valid language-code schema',
+    5,
+    'Both URL Inspection tools and all three guided inspection prompts must share the provider-valid language-code schema',
   );
+  const registrations = indexSource.split(/this\.server\.register(?:Tool|Prompt)\(/);
+  for (const name of ['urls.inspect', 'urls.inspect_many', 'gsc-index-status-triage', 'gsc-index-batch-review', 'gsc-url-index-visibility-review']) {
+    const registration = registrations.find((part) => part.trimStart().startsWith(`'${name}',`));
+    assert.ok(registration, `${name} must be registered`);
+    assert.match(registration, /language_code: URL_INSPECTION_LANGUAGE_CODE_SCHEMA/, `${name} must use shared language-code validation`);
+  }
 });
 
 test('URL Inspection batch metadata matches sequential execution and quota accounting', () => {
@@ -1105,6 +1459,28 @@ test('URL inspection guidance routes bounded multi-URL work to the batch tool', 
   );
 });
 
+test('indexing triage guide has an internally consistent ordered batch example', () => {
+  const guide = readFileSync(resolve(projectRoot, 'docs/indexing-triage-workflow.md'), 'utf8');
+  assert.match(readmeSource, /docs\/indexing-triage-workflow\.md/);
+  assert.match(guide, /illustrative, fabricated response summary/);
+  const examples = [...guide.matchAll(/```json\s*([\s\S]*?)```/g)].map((match) => JSON.parse(match[1]));
+  assert.equal(examples.length, 2);
+  const [request, response] = examples;
+  assert.equal(new Set(request.inspection_urls).size, request.inspection_urls.length);
+  assert.equal(request.inspection_urls.length, response.requested_count);
+  assert.equal(response.succeeded_count + response.failed_count, response.requested_count);
+  const counts = response.index_status_counts;
+  assert.equal(counts.indexed + counts.not_indexed + counts.unknown, response.succeeded_count);
+  const groups = response.not_indexed_coverage_groups;
+  const positions = [...groups.groups.flatMap((group: { result_positions: number[] }) => group.result_positions),
+    ...groups.unavailable_positions, ...groups.omitted_positions];
+  assert.equal(new Set(positions).size, counts.not_indexed);
+  assert.equal(positions.length, counts.not_indexed);
+  assert.ok(positions.every((position) => Number.isInteger(position) && position >= 1 && position <= response.requested_count));
+  assert.match(guide, /do not split the batch to evade the guard/i);
+  assert.match(guide, /Do not add repeated summaries across pages/);
+});
+
 test('agency weekly reporting guide provides a reproducible read-only client workflow', () => {
   const guide = readFileSync(resolve(projectRoot, 'docs/agency-weekly-reporting.md'), 'utf8');
   assert.match(readmeSource, /docs\/agency-weekly-reporting\.md/);
@@ -1164,7 +1540,11 @@ test('weekly digest country scope is discoverable and documented as ISO alpha-3'
   const digestReadmeRow = readmeSource.split('**`reports.weekly_digest`**')[1]?.split('\n')[0] ?? '';
   assert.match(catalog, /country/);
   assert.match(registration, /country:\s*z\.string/);
-  assert.match(indexSource, /const markdown = await generateWeeklyDigest\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*\);/);
+  assert.match(indexSource, /const payload = await generateWeeklyDigestReport\([\s\S]*?device,\s*query_contains,\s*country,\s*countries,\s*devices,\s*page_url,\s*query,\s*include_page_movers,\s*\);/);
+  const outputSchema = indexSource.split('const WEEKLY_DIGEST_OUTPUT_SCHEMA =')[1]?.split('function toolResponse')[0] ?? '';
+  assert.match(outputSchema, /scope:\s*z\.object/);
+  assert.match(outputSchema, /dimension_filter_groups:\s*z\.array\(SEARCH_ANALYTICS_FILTER_GROUP_SCHEMA\)/);
+  assert.match(guide, /comparison_status.*finalized_comparison/);
   assert.match(registration, /countries:\s*z\.array/);
   assert.match(registration, /devices:\s*z\.array/);
   assert.match(readmeSource, /weekly reports, `reports\.weekly_digest` also accepts `countries`/);
@@ -1185,7 +1565,7 @@ test('capabilities catalog advertises supported insight filters and weekly repor
     ['insights.quick_wins', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
     ['insights.cannibalization', ['page_contains', 'query_contains', 'country', 'device']],
     ['insights.content_decay', ['page_url', 'page_contains', 'query_contains', 'country', 'countries', 'device', 'devices']],
-    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'devices', 'country', 'countries', 'query_contains']],
+    ['reports.weekly_digest', ['search_type', 'page_contains', 'device', 'devices', 'country', 'countries', 'query_contains', 'include_page_movers']],
   ] as const) {
     const entry = catalog.split(`name: '${toolName}'`)[1]?.split('\n  },')[0] ?? '';
     assert.match(entry, /description:/, `${toolName} must have a capabilities description`);

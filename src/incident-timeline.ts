@@ -169,6 +169,10 @@ export async function fetchIncidentTimelineSources(
 }
 
 const nullableMetric = z.number().finite().nullable();
+const changePointObservationSchema = z.object({
+  date: z.string(),
+  impressions: z.number().finite().nonnegative(),
+});
 const periodSchema = z.object({
   start_date: z.string(),
   end_date: z.string(),
@@ -183,6 +187,17 @@ const periodSchema = z.object({
   position_coverage: z.enum(['complete', 'partially_missing', 'no_impressions', 'unsupported']),
   clicks_per_observed_day: nullableMetric,
   impressions_per_observed_day: nullableMetric,
+});
+
+const comparisonSchema = z.object({
+  status: z.enum(['complete_observed', 'partial_observed', 'insufficient_observations']),
+  daily_impressions_change: nullableMetric,
+  daily_impressions_change_pct: nullableMetric,
+  daily_clicks_change: nullableMetric,
+  daily_clicks_change_pct: nullableMetric,
+  pooled_ctr_change_percentage_points: nullableMetric,
+  impression_weighted_position_change: nullableMetric,
+  note: z.string(),
 });
 
 export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
@@ -245,19 +260,18 @@ export const INCIDENT_TIMELINE_OUTPUT_SCHEMA = {
   baseline: periodSchema,
   incident: periodSchema,
   window_selection: z.enum(['explicit', 'automatic_halves']),
-  comparison: z.object({
-    status: z.enum(['complete_observed', 'partial_observed', 'insufficient_observations']),
-    daily_impressions_change: nullableMetric,
-    daily_impressions_change_pct: nullableMetric,
-    daily_clicks_change: nullableMetric,
-    daily_clicks_change_pct: nullableMetric,
-    pooled_ctr_change_percentage_points: nullableMetric,
-    impression_weighted_position_change: nullableMetric,
-    note: z.string(),
-  }),
+  comparison: comparisonSchema,
+  property_control: z.object({
+    baseline: periodSchema,
+    incident: periodSchema,
+    comparison: comparisonSchema,
+    scope_note: z.string(),
+  }).nullable(),
   change_points: z.array(z.object({
-    date: z.string(),
+    date: z.string().describe('First date of the two-day following evidence window, not a confirmed onset date.'),
     direction: z.enum(['decline', 'increase']),
+    preceding_observations: z.array(changePointObservationSchema).length(3),
+    following_observations: z.array(changePointObservationSchema).length(2),
     preceding_three_day_median_impressions: z.number(),
     following_two_day_median_impressions: z.number(),
     impressions_change_pct: z.number(),
@@ -331,23 +345,83 @@ function relativeChange(base: number | null, next: number | null): number | null
   return base === null || next === null || base === 0 ? null : ((next - base) / base) * 100;
 }
 
+function comparePeriods(
+  baseline: z.infer<typeof periodSchema>,
+  incident: z.infer<typeof periodSchema>,
+): z.infer<typeof comparisonSchema> {
+  const status = baseline.observed_days === 0 || incident.observed_days === 0
+    ? 'insufficient_observations' as const
+    : baseline.omitted_days || incident.omitted_days || baseline.preliminary_days || incident.preliminary_days
+      ? 'partial_observed' as const : 'complete_observed' as const;
+  const diff = (before: number | null, after: number | null): number | null =>
+    before === null || after === null ? null : after - before;
+  return {
+    status,
+    daily_impressions_change: diff(baseline.impressions_per_observed_day, incident.impressions_per_observed_day),
+    daily_impressions_change_pct: relativeChange(baseline.impressions_per_observed_day, incident.impressions_per_observed_day),
+    daily_clicks_change: diff(baseline.clicks_per_observed_day, incident.clicks_per_observed_day),
+    daily_clicks_change_pct: relativeChange(baseline.clicks_per_observed_day, incident.clicks_per_observed_day),
+    pooled_ctr_change_percentage_points: diff(baseline.pooled_ctr, incident.pooled_ctr) === null
+      ? null : (incident.pooled_ctr! - baseline.pooled_ctr!) * 100,
+    impression_weighted_position_change: diff(baseline.impression_weighted_position, incident.impression_weighted_position),
+    note: status === 'complete_observed'
+      ? 'Changes compare reported calendar-day averages and pooled period metrics; they do not establish causation.'
+      : 'Changes use only returned, observed days and may be biased by omissions or preliminary data. Do not treat them as finalized full-window changes.',
+  };
+}
+
+function firstIncompleteDate(metadata: SearchAnalyticsResponse['metadata']): string | null {
+  return [metadata?.first_incomplete_date, metadata?.first_incomplete_hour?.slice(0, 10)]
+    .filter((value): value is string => value !== undefined).sort()[0] ?? null;
+}
+
+function observedDays(
+  dates: string[],
+  rows: Map<string, SearchAnalyticsRow>,
+  firstIncomplete: string | null,
+  dataState: IncidentTimelineInput['data_state'],
+  positionSupported: boolean,
+  control: Map<string, SearchAnalyticsRow> | null = null,
+): TimelineDay[] {
+  return dates.map((date) => {
+    const row = rows.get(date);
+    // Explicit provider evidence takes precedence over the requested state.
+    const preliminary = firstIncomplete !== null ? date >= firstIncomplete : dataState === 'all';
+    return {
+      date,
+      state: !row ? 'omitted' : row.clicks === 0 && row.impressions === 0 ? 'reported_zero' : 'reported',
+      preliminary,
+      property_control_has_reported_date: control === null ? null : control.has(date),
+      clicks: row ? row.clicks : null,
+      impressions: row ? row.impressions : null,
+      ctr: row && row.impressions > 0 ? row.clicks / row.impressions : null,
+      position: row && positionSupported ? comparableAveragePosition(row) : null,
+    };
+  });
+}
+
 function abruptChanges(daily: TimelineDay[]): z.infer<typeof INCIDENT_TIMELINE_OUTPUT_SCHEMA.change_points> {
   const candidates: z.infer<typeof INCIDENT_TIMELINE_OUTPUT_SCHEMA.change_points> = [];
   for (let i = 3; i + 1 < daily.length; i++) {
     const surrounding = daily.slice(i - 3, i + 2);
     if (surrounding.some((day) => day.state === 'omitted' || day.preliminary)) continue;
-    const pre = median(surrounding.slice(0, 3).map((day) => day.impressions!));
-    const post = median(surrounding.slice(3).map((day) => day.impressions!));
+    const observations = surrounding.map((day) => ({ date: day.date, impressions: day.impressions! }));
+    const preceding = observations.slice(0, 3);
+    const following = observations.slice(3);
+    const pre = median(preceding.map((day) => day.impressions));
+    const post = median(following.map((day) => day.impressions));
     if (pre < 20) continue; // Avoid unstable relative changes at negligible volume.
     const ratio = post / pre;
     if (ratio > 0.5 && ratio < 2) continue;
     candidates.push({
       date: daily[i].date,
       direction: ratio <= 0.5 ? 'decline' : 'increase',
+      preceding_observations: preceding,
+      following_observations: following,
       preceding_three_day_median_impressions: pre,
       following_two_day_median_impressions: post,
       impressions_change_pct: (ratio - 1) * 100,
-      note: 'Heuristic candidate only: 3 reported prior dates versus 2 reported following dates; no causal or statistical attribution.',
+      note: 'Heuristic candidate only: 3 reported prior dates versus 2 reported following dates. The candidate date starts the following window; it is not necessarily the first changed day. No causal or statistical attribution.',
     });
   }
   // Prevent one sustained drop from producing several nearby candidates.
@@ -388,36 +462,25 @@ export function buildIncidentTimeline(
   const aggregateMetadata = sources.aggregate?.metadata;
   // Only the daily response can establish its own freshness boundary. The
   // independent control read may have a different scope or freshness state.
-  const incompleteCandidates = [
-    dayMetadata?.first_incomplete_date,
-    dayMetadata?.first_incomplete_hour?.slice(0, 10),
-  ].filter((value): value is string => value !== undefined);
-  const firstIncomplete = incompleteCandidates.sort()[0] ?? null;
+  const firstIncomplete = firstIncompleteDate(dayMetadata);
   const positionSupported = input.search_type !== 'discover' && input.search_type !== 'googleNews';
-  const daily = plan.dates.map((date) => {
-    const row = rows.get(date);
-    // Explicit provider evidence takes precedence over the requested state.
-    const preliminary = firstIncomplete !== null ? date >= firstIncomplete : input.data_state === 'all';
-    return {
-      date,
-      state: !row ? 'omitted' as const
-        : row.clicks === 0 && row.impressions === 0 ? 'reported_zero' as const : 'reported' as const,
-      preliminary,
-      property_control_has_reported_date: control === null ? null : control.has(date),
-      clicks: row ? row.clicks : null,
-      impressions: row ? row.impressions : null,
-      ctr: row && row.impressions > 0 ? row.clicks / row.impressions : null,
-      position: row && positionSupported ? comparableAveragePosition(row) : null,
-    };
-  });
+  const daily = observedDays(plan.dates, rows, firstIncomplete, input.data_state, positionSupported, control);
   const baseline = periodMetrics(plan.baseline, daily, positionSupported);
   const incident = periodMetrics(plan.incident, daily, positionSupported);
-  const status = baseline.observed_days === 0 || incident.observed_days === 0
-    ? 'insufficient_observations' as const
-    : baseline.omitted_days || incident.omitted_days || baseline.preliminary_days || incident.preliminary_days
-      ? 'partial_observed' as const : 'complete_observed' as const;
-  const diff = (before: number | null, after: number | null): number | null =>
-    before === null || after === null ? null : after - before;
+  // The already-reserved control is a separate, unfiltered population. Its
+  // observed coverage and freshness must never be borrowed from the segment.
+  const controlDaily = control === null ? null
+    : observedDays(plan.dates, control, firstIncompleteDate(controlMetadata), input.data_state, positionSupported);
+  const propertyControl = controlDaily === null ? null : (() => {
+    const baseline = periodMetrics(plan.baseline, controlDaily, positionSupported);
+    const incident = periodMetrics(plan.incident, controlDaily, positionSupported);
+    return {
+      baseline,
+      incident,
+      comparison: comparePeriods(baseline, incident),
+      scope_note: 'Unfiltered property control for the same surface and windows, not the filtered segment. Each comparison describes its own observed population; do not infer segment shares, subtract totals, or attribute cause.',
+    };
+  })();
   const completeDaily = daily.every((day) => day.state !== 'omitted' && !day.preliminary);
   const aggregateRow = aggregateRows?.[0];
   const dailyMode = sources.daily.responseAggregationType;
@@ -501,19 +564,8 @@ export function buildIncidentTimeline(
     baseline,
     incident,
     window_selection: plan.window_selection,
-    comparison: {
-      status,
-      daily_impressions_change: diff(baseline.impressions_per_observed_day, incident.impressions_per_observed_day),
-      daily_impressions_change_pct: relativeChange(baseline.impressions_per_observed_day, incident.impressions_per_observed_day),
-      daily_clicks_change: diff(baseline.clicks_per_observed_day, incident.clicks_per_observed_day),
-      daily_clicks_change_pct: relativeChange(baseline.clicks_per_observed_day, incident.clicks_per_observed_day),
-      pooled_ctr_change_percentage_points: diff(baseline.pooled_ctr, incident.pooled_ctr) === null
-        ? null : (incident.pooled_ctr! - baseline.pooled_ctr!) * 100,
-      impression_weighted_position_change: diff(baseline.impression_weighted_position, incident.impression_weighted_position),
-      note: status === 'complete_observed'
-        ? 'Changes compare reported calendar-day averages and pooled period metrics; they do not establish causation.'
-        : 'Changes use only returned, observed days and may be biased by omissions or preliminary data. Do not treat them as finalized full-window changes.',
-    },
+    comparison: comparePeriods(baseline, incident),
+    property_control: propertyControl,
     change_points: abruptChanges(daily),
     property_aggregate: propertyAggregate,
     interpretation_note: 'Change points are descriptive candidates, not proof of a Google algorithm update, ranking penalty, indexing issue, or any particular cause. Search surfaces and filters must match before comparisons.',

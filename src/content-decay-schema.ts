@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EXACT_PAGE_URL_SCHEMA } from './exact-page-url-schema';
+import { getSearchConsoleCalendarDate, SEARCH_CONSOLE_DATE_SCHEMA } from './date-validation';
 
 export const CONTENT_DECAY_COMPARE_DAYS_SCHEMA = z
   .number()
@@ -75,3 +76,44 @@ export const CONTENT_DECAY_MIN_CLICK_LOSS_SCHEMA = z
   .nonnegative()
   .optional()
   .describe('Optional minimum absolute observed click decline between comparable periods (e.g. 20 means at least 20 fewer clicks). Applied only to returned assessment rows, not Google requests or unfiltered evidence counts. Omit for all observed declines; zero does not exclude any.');
+
+/** Use identical inclusive Pacific-date windows in the tool and its guided review. */
+export function resolveContentDecayComparisonPeriods(
+  compareDays: number,
+  endDate?: string,
+  today = getSearchConsoleCalendarDate(),
+) {
+  CONTENT_DECAY_COMPARE_DAYS_SCHEMA.parse(compareDays);
+  const formatDate = (date: Date) => date.toISOString().slice(0, 10);
+  const latestFinalizedDate = new Date(`${today}T00:00:00Z`);
+  latestFinalizedDate.setUTCDate(latestFinalizedDate.getUTCDate() - 3);
+  const latestFinalized = formatDate(latestFinalizedDate);
+  if (endDate !== undefined) {
+    SEARCH_CONSOLE_DATE_SCHEMA.parse(endDate);
+    if (endDate > latestFinalized) {
+      throw new Error(`end_date must be no later than the latest finalized Search Console date (${latestFinalized}).`);
+    }
+  }
+  const recentEnd = endDate ?? latestFinalized;
+  const offset = (days: number) => {
+    const date = new Date(`${recentEnd}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return formatDate(date);
+  };
+  const previousStart = offset(-(compareDays * 2 - 1));
+  const earliestDate = new Date(`${today}T00:00:00Z`);
+  const dayOfMonth = earliestDate.getUTCDate();
+  earliestDate.setUTCDate(1);
+  earliestDate.setUTCMonth(earliestDate.getUTCMonth() - 16);
+  const lastDayOfMonth = new Date(Date.UTC(
+    earliestDate.getUTCFullYear(), earliestDate.getUTCMonth() + 1, 0,
+  )).getUTCDate();
+  earliestDate.setUTCDate(Math.min(dayOfMonth, lastDayOfMonth));
+  if (previousStart < formatDate(earliestDate)) {
+    throw new Error(`Comparison periods must fit within Search Console's rolling 16-month history (earliest date: ${formatDate(earliestDate)}).`);
+  }
+  return {
+    recent: { start: offset(-(compareDays - 1)), end: recentEnd },
+    previous: { start: previousStart, end: offset(-compareDays) },
+  };
+}

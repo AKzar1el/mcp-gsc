@@ -23,6 +23,11 @@
   },
   "files": [
     "src",
+    "docs/agency-weekly-reporting.md",
+    "docs/agency-weekly-report-example.md",
+    "docs/visibility-incident-investigation.md",
+    "docs/indexing-triage-workflow.md",
+    "docs/windsurf.md",
     "scripts/glama-start.mjs",
     "wrangler.example.jsonc",
     ".dev.vars.example",
