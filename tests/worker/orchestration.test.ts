@@ -3443,6 +3443,43 @@ describe('Worker orchestration', () => {
     }
   });
 
+  it('prepares executable finalized query-overlap arguments with the direct tool bounds', async () => {
+    const server = await createGscMcpServer({ GSC_ACCESS_MODE: 'readonly' } as unknown as Env);
+    const registered = server as unknown as {
+      _registeredPrompts: Record<string, {
+        argsSchema: { parseAsync: (input: unknown) => Promise<Record<string, unknown>> };
+        handler: (args: Record<string, unknown>) => Promise<{ messages: Array<{ content: { text: string } }> }>;
+      }>;
+      _registeredTools: Record<string, {
+        inputSchema: { safeParseAsync: (input: unknown) => Promise<{ success: boolean }> };
+      }>;
+    };
+    const prompt = registered._registeredPrompts['gsc-query-overlap-review'];
+    const tool = registered._registeredTools['insights.cannibalization'];
+    const base = { site_url: 'sc-domain:example.com', start_date: '2026-10-01', end_date: '2026-10-28' };
+    const defaults = { ...base, search_type: 'web', data_state: 'final' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const render = async (input: Record<string, unknown>) => {
+        const guidance = (await prompt.handler(await prompt.argsSchema.parseAsync(input))).messages[0].content.text;
+        const prepared = JSON.parse(guidance.split('\n').find((line) => line.startsWith('{'))!);
+        expect((await tool.inputSchema.safeParseAsync(prepared)).success).toBe(true);
+        return prepared;
+      };
+      expect(await render(base)).toEqual(defaults);
+      expect(await render({ ...base, query_contains: ' x'.padEnd(121, 'x'), page_contains: '/de/', countries: 'deu,AUT', devices: '["mobile","desktop"]' })).toEqual({
+        ...defaults, query_contains: 'x'.repeat(120), page_contains: '/de/', countries: ['DEU', 'AUT'], devices: ['mobile', 'desktop'],
+      });
+      expect(await render({ ...base, query: 'Technical SEO', focus_page_url: 'https://example.com/de/Guide', country: 'svn', device: 'tablet', search_type: 'image' })).toEqual({
+        ...defaults, search_type: 'image', query: 'Technical SEO', focus_page_url: 'https://example.com/de/Guide', country: 'SVN', device: 'tablet',
+      });
+      await expect(prompt.argsSchema.parseAsync({ ...base, query_contains: 'x'.repeat(121) })).rejects.toThrow();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('guides a scoped query/page overlap review without asserting cannibalization or making provider calls', async () => {
     const server = await createGscMcpServer(
       { GSC_ACCESS_MODE: 'readonly' } as unknown as Env,
@@ -3492,7 +3529,7 @@ describe('Worker orchestration', () => {
       });
       const combinedGuidance = combined.messages[0].content.text;
       expect(combinedGuidance).toContain('"countries":["DEU","AUT"]');
-      expect(combinedGuidance).toContain('"devices":["MOBILE","DESKTOP"]');
+      expect(combinedGuidance).toContain('"devices":["mobile","desktop"]');
       expect(combinedGuidance).toContain('insights.cannibalization');
       expect(combinedGuidance).toContain('insights.query_pages');
       expect(combinedGuidance).toContain('combined');
