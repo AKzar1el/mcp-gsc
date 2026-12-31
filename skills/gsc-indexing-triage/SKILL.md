@@ -9,14 +9,27 @@ Use this skill when the user asks whether a URL is indexed, why indexing looks w
 
 ## Workflow
 
-1. Resolve the exact property with `sites.list` or `sites.get`.
-2. For URL-level indexed-state evidence, use `urls.inspect` or `urls.inspect_many`. Treat the result as Google's indexed version of the URL, not a live URL test.
+1. Start read-only. Check `server.capabilities`, use `sites.list` only when the property is unknown, and confirm the exact `site_url` with `sites.get`. Preserve URL spelling and property scope; never switch to a broader property for a result. Stored credentials are not proof of live Google access.
+2. For URL-level indexed-state evidence, use `urls.inspect` or `urls.inspect_many`. Treat the result as Google's indexed version of the URL, not a live URL test. A successful response with `inspection_result_omitted` may still contain `index_status_summary` evidence; an unsuccessful inspection is unavailable, never `not_indexed`.
    When the user requests localized inspection evidence, pass their explicit BCP-47 `language_code` (e.g. `de-CH`) to the inspection tool or its guided prompt; default `en-US`. This affects only translatable provider strings, not the URL, page language, Analytics filters or searcher country. Preserve returned labels, and do not assume every field is translated.
    For 2-10 distinct exact URLs in one property, use one ordered batch (or `gsc-index-batch-review` when prompts are supported). Let the server enforce the 20-inspections-per-user-per-day safety guard; retry units are additional and there is no remaining-budget counter. Do not split or repeat a refused batch to evade the guard. Report `index_status_counts` only for successful inspections and keep failures separate. Map `not_indexed_coverage_groups` to the 1-based positions in the original results, preserving exact coverage labels and `unavailable_positions` versus `omitted_positions`. A missing summary is not evidence of zero affected URLs. Prioritize a representative next check for a repeated label without treating it as a confirmed live-page cause.
 3. For sitemap state, use `sitemaps.list` or `sitemaps.get`. For a property or sitemap-index review, use `sitemaps.list` with `review_filter: "needs_review"` and `sort_order: "review_priority"` to surface feeds with reported errors, then warnings, pending status or missing download time before pagination; paths break ties. This review order is a heuristic, not evidence of indexing impact. Read `health_summary` for the whole provider-returned collection; `result_page` counts matching rows only. If locating missing evidence is the purpose of the review, use `review_filter: "unknown_fields"` where supported; `with_unknown_fields` counts unique feeds missing one or more error, warning, pending or download fields and can overlap `needs_review`. Unknown does not mean a reported issue. Keep the same filter and sort order across pages, do not add repeated summaries, and do not treat unknown fields or zero matches as proof of health. Treat `lastSubmitted` as the Search Console submission time and `lastDownloaded` as Google's sitemap download time; neither proves a page crawl or index event.
-4. If the user previously used the Indexing API, `indexing.status` can read Google's latest successful notification receipt. It is available only in read-write mode and is not an index-coverage or completion report.
+4. If the user previously used the Indexing API, `indexing.status` can read Google's latest successful notification receipt. It is available only in read-write mode and is not an index-coverage or completion report. Diagnosis never authorizes mutations. A separately authorized write must still meet existing access-mode, eligibility and owner-level checks.
 5. Use `indexing.request` only for Google's supported content classes: a page with `JobPosting`, or a livestream page with `BroadcastEvent` inside `VideoObject`. The property must satisfy the tool's owner-level authorization checks.
 6. Use `indexing.remove` only for a previously eligible Indexing API page after the URL already returns HTTP 404/410 or exposes a robots `noindex` meta directive. Treat the `URL_DELETED` result as a notification receipt, not proof that removal completed.
+
+## Choose the smallest read-only workflow
+
+Retrieving an MCP prompt makes no Google API request. If the client does not expose prompts, use the direct tools below with the same scope and normal provider quota.
+
+| Question | MCP prompt | Direct tools |
+| --- | --- | --- |
+| Why is this exact URL not indexed? | `gsc-index-status-triage` | `urls.inspect` once with `site_url` and `inspection_url` |
+| Which important URLs need attention? | `gsc-index-batch-review` | `urls.inspect_many` once with 2-10 distinct exact URLs |
+| Did this exact page lose Search visibility? | `gsc-url-index-visibility-review` | Two matched finalized Analytics reads as below, then URL Inspection only if justified |
+| Did Google process the submitted sitemap? | `gsc-sitemap-health-review` | `sitemaps.get` for one known feed, or bounded `sitemaps.list` as above |
+
+Stop on access revocation or quota refusal. Batch inspections reserve one initial unit per URL and run sequentially; do not infer how many retry units were consumed or invent a remaining-budget balance.
 
 ## One exact page: traffic versus indexed state
 

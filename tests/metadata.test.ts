@@ -164,6 +164,18 @@ test('property readiness skill provides exact-property and bounded-discovery rou
   assert.match(source, /Do not request or display OAuth tokens/);
   assert.match(source, /--check-config/);
 });
+test('indexing triage skill routes to registered read-only guided workflows', () => {
+  const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
+  for (const prompt of ['gsc-index-status-triage', 'gsc-index-batch-review',
+    'gsc-url-index-visibility-review', 'gsc-sitemap-health-review']) {
+    assert.ok(source.includes(`\`${prompt}\``), `indexing skill omits ${prompt}`);
+    assert.ok(indexSource.includes(`'${prompt}'`), `indexing skill references missing prompt ${prompt}`);
+  }
+  for (const boundary of ['not proof of live Google access', 'inspection_result_omitted',
+    'never `not_indexed`', 'separately authorized write', 'one ordered result per requested URL']) {
+    assert.ok(source.includes(boundary), `indexing skill omits ${boundary}`);
+  }
+});
 test('indexing triage skill cross-checks exact-page visibility with matched finalized evidence', () => {
   const source = readFileSync(resolve(projectRoot, 'skills/gsc-indexing-triage/SKILL.md'), 'utf8');
   const example = source.match(/```json\r?\n([\s\S]*?)\r?\n```/);
